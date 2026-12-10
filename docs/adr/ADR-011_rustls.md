@@ -1,0 +1,62 @@
+# ADR-011 - rustls for Transport Layer Security
+
+## Status
+
+**Accepted**
+
+---
+
+## Context
+
+Modern email transport mandates robust cryptographic encryption over the wire:
+
+- Inbound opportunistic and mandatory STARTTLS for SMTP (RFC 3207).
+- Implicit TLS message submission on port 465 (RFC 8314).
+- Secure mailbox access for IMAP on port 993 and POP3 on port 995 (RFC 8314).
+- Outbound SMTP client transport to remote MX destinations.
+
+Historically, TLS in C mail daemons and many Rust applications has been handled via OpenSSL. However, OpenSSL introduces significant engineering liabilities:
+
+- A long history of critical memory safety vulnerabilities (e.g., Heartbleed, buffer overflows).
+- Complex C-library dependencies that complicate cross-compilation and containerized deployment.
+- A vast, legacy cryptographic surface area supporting insecure ciphers (SSLv3, TLS 1.0, TLS 1.1, RC4, CBC-mode ciphers).
+
+A modern, memory-safe TLS library must be selected for MeghaDūta.
+
+---
+
+## Decision
+
+**Adopt `rustls` as the standard Transport Layer Security (TLS) engine across all MeghaDūta protocol listeners and outbound transport clients.**
+
+---
+
+## Rationale & Alternatives
+
+| TLS Library                   | Evaluation                                                                                                                                                                                                              | Decision     |
+| :---------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------- |
+| **`rustls`**                  | Authored in 100% safe Rust; impervious to C-style memory corruption bugs; strictly supports modern TLS 1.3 and secure TLS 1.2 profiles; no external C dependencies; seamless integration with Tokio via `tokio-rustls`. | **Accepted** |
+| **OpenSSL (`openssl` crate)** | Universal compatibility, but exposes the server to C memory vulnerabilities, requires dynamic C runtime libraries, and carries legacy insecure cipher bloat.                                                            | Rejected     |
+| **`native-tls`**              | Delegates to OS-native TLS (Schannel on Windows, Security framework on macOS, OpenSSL on Linux). Results in non-deterministic cross-platform behavior and cipher divergence.                                            | Rejected     |
+
+---
+
+## Consequences & References
+
+### Positive
+
+- **Memory-Safe Cryptographic Perimeter:** Eliminates entire classes of memory corruption attacks at the TLS termination boundary.
+- **Enforced Modern Cryptography:** Legacy, insecure protocols (SSLv2, SSLv3, TLS 1.0, TLS 1.1) cannot be accidentally negotiated.
+- **Frictionless Cross-Platform Compilation:** Pure Rust compilation eliminates linker errors and OpenSSL version mismatches during deployment.
+
+### Constraints
+
+- `rustls` does not support obsolete ciphers. Ancient, non-compliant remote MTAs attempting connection with legacy ciphers will fail to negotiate TLS (falling back to cleartext relay if opportunistic, or dropping if mandatory).
+- ALPN and server SNI configuration must be managed through `rustls::ServerConfig`.
+
+### Cross-References
+
+- [System Architecture §17.1 (Tokio Asynchronous Network Reactor)](../03_architecture.md#171-tokio-asynchronous-network-reactor)
+- [System Architecture §18.1 (Platform Security vs. Email Authentication)](../03_architecture.md#181-platform-security-vs-email-authentication)
+- [Crate Architecture §5 (meghaduta-networking)](../04_crates.md#5-meghaduta-networking)
+- [Understanding Email §4 (Wire Protocol Execution & Framing Invariants)](../01_understanding_email.md#chapter-4--wire-protocol-execution--framing-invariants)

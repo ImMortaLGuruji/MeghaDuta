@@ -1,0 +1,22 @@
+# Rust Cargo build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Operating System files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE and Editor configurations
+.idea/
+.vscode/
+*.sublime-project
+*.sublime-workspace
+*.swp
+*.swo
+*~
+
+# Temporary test logs and caches
+*.log
+/scratch/
