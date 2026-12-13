@@ -1,0 +1,24 @@
+[package]
+name = "worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+tokio = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
+meghaduta-config = { workspace = true }
+meghaduta-lifecycle = { workspace = true }
+meghaduta-telemetry = { workspace = true }
+meghaduta-scheduler = { workspace = true }
+meghaduta-domain = { workspace = true }
+meghaduta-queue = { workspace = true }
+meghaduta-delivery = { workspace = true }
+meghaduta-storage-maildir = { workspace = true }
+meghaduta-dns-hickory = { workspace = true }

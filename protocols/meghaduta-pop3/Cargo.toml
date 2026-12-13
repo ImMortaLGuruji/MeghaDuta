@@ -1,0 +1,21 @@
+[package]
+name = "meghaduta-pop3"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+bytes = { workspace = true }
+tracing = { workspace = true }
+meghaduta-domain = { workspace = true }
+meghaduta-mailbox = { workspace = true }
+meghaduta-networking = { workspace = true }
+meghaduta-security = { workspace = true }
+meghaduta-lifecycle = { workspace = true }

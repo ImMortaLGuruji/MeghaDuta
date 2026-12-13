@@ -1,0 +1,121 @@
+[workspace]
+resolver = "2"
+members = [
+    # Layer 4: Platform Kernel (Domain-Agnostic Runtime & Contracts)
+    "kernel/meghaduta-lifecycle",
+    "kernel/meghaduta-config",
+    "kernel/meghaduta-events",
+    "kernel/meghaduta-scheduler",
+    "kernel/meghaduta-networking",
+    "kernel/meghaduta-security",
+    "kernel/meghaduta-telemetry",
+    "kernel/meghaduta-plugins",
+
+    # Layer 3: Mail Platform (Domain Entities, Services & Port Traits)
+    "mail/meghaduta-domain",
+    "mail/meghaduta-mime",
+    "mail/meghaduta-mailbox",
+    "mail/meghaduta-queue",
+    "mail/meghaduta-delivery",
+    "mail/meghaduta-storage",
+    "mail/meghaduta-search",
+
+    # Layer 2: Protocol Daemons (Wire Framing & State Machines)
+    "protocols/meghaduta-smtp",
+    "protocols/meghaduta-imap",
+    "protocols/meghaduta-pop3",
+
+    # Layer 5: Infrastructure Adapters (Inward-Depending I/O)
+    "infrastructure/meghaduta-storage-maildir",
+    "infrastructure/meghaduta-storage-sqlite",
+    "infrastructure/meghaduta-storage-postgres",
+    "infrastructure/meghaduta-dns-hickory",
+
+    # Layer 1: Application Binaries (Composition Roots)
+    "apps/smtpd",
+    "apps/imapd",
+    "apps/pop3d",
+    "apps/worker",
+    "apps/meghaduta-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[workspace.dependencies]
+# Async runtime & framing
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs", "signal"] }
+tokio-util = { version = "0.7", default-features = false, features = ["codec"] }
+async-trait = "0.1"
+
+# Serialization & configuration
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+
+# Error handling
+thiserror = "2"
+anyhow = "1"
+
+# Observability
+tracing = { version = "0.1", default-features = false, features = ["attributes", "std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "json", "std", "ansi"] }
+
+# Buffers & parsing
+bytes = { version = "1", default-features = false, features = ["std"] }
+memchr = { version = "2", default-features = false, features = ["std"] }
+
+# Security & cryptography
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+secrecy = { version = "0.10", default-features = false, features = ["serde"] }
+zeroize = { version = "1", default-features = false, features = ["derive", "alloc"] }
+argon2 = { version = "0.5", default-features = false, features = ["std"] }
+
+# Identifiers, time & CLI
+uuid = { version = "1", default-features = false, features = ["v4", "v7", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage"] }
+
+# DNS
+hickory-resolver = { version = "0.24", default-features = false, features = ["tokio-runtime", "dnssec-ring"] }
+
+# Internal workspace crates — Layer 4: Platform Kernel
+meghaduta-lifecycle = { path = "kernel/meghaduta-lifecycle" }
+meghaduta-config = { path = "kernel/meghaduta-config" }
+meghaduta-events = { path = "kernel/meghaduta-events" }
+meghaduta-scheduler = { path = "kernel/meghaduta-scheduler" }
+meghaduta-networking = { path = "kernel/meghaduta-networking" }
+meghaduta-security = { path = "kernel/meghaduta-security" }
+meghaduta-telemetry = { path = "kernel/meghaduta-telemetry" }
+# meghaduta-plugins = { path = "kernel/meghaduta-plugins" } # Reserved for upcoming steps
+
+# Internal workspace crates — Layer 3: Mail Platform
+meghaduta-domain = { path = "mail/meghaduta-domain" }
+# meghaduta-mime = { path = "mail/meghaduta-mime" } # Reserved for Step 4
+meghaduta-mailbox = { path = "mail/meghaduta-mailbox" }
+meghaduta-queue = { path = "mail/meghaduta-queue" }
+meghaduta-delivery = { path = "mail/meghaduta-delivery" }
+# meghaduta-storage = { path = "mail/meghaduta-storage" } # Reserved for Step 5
+meghaduta-search = { path = "mail/meghaduta-search" }
+
+# Internal workspace crates — Layer 2: Protocol Daemons
+meghaduta-smtp = { path = "protocols/meghaduta-smtp" }
+meghaduta-imap = { path = "protocols/meghaduta-imap" }
+meghaduta-pop3 = { path = "protocols/meghaduta-pop3" }
+
+# Internal workspace crates — Layer 5: Infrastructure Adapters
+meghaduta-storage-maildir = { path = "infrastructure/meghaduta-storage-maildir" }
+# meghaduta-storage-sqlite = { path = "infrastructure/meghaduta-storage-sqlite" } # Planned Phase 2 (v0.2.0)
+# meghaduta-storage-postgres = { path = "infrastructure/meghaduta-storage-postgres" } # Planned Phase 3 (v0.3.0+)
+meghaduta-dns-hickory = { path = "infrastructure/meghaduta-dns-hickory" }

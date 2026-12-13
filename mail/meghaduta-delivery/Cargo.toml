@@ -1,0 +1,16 @@
+[package]
+name = "meghaduta-delivery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+meghaduta-domain = { workspace = true }
+meghaduta-networking = { workspace = true }
