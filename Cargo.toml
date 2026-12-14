@@ -83,7 +83,7 @@ zeroize = { version = "1", default-features = false, features = ["derive", "allo
 argon2 = { version = "0.5", default-features = false, features = ["std"] }
 
 # Identifiers, time & CLI
-uuid = { version = "1", default-features = false, features = ["v4", "v7", "serde"] }
+uuid = { version = "1", default-features = false, features = ["v4", "v7", "serde", "std"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage"] }
 

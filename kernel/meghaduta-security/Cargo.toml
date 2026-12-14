@@ -14,4 +14,3 @@ argon2 = { workspace = true }
 secrecy = { workspace = true }
 zeroize = { workspace = true }
 async-trait = { workspace = true }
-tracing = { workspace = true }

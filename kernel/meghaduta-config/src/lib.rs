@@ -1,16 +1,381 @@
 //! Layered TOML configuration loading, strict schema validation, and reload notifications.
+//!
+//! Enforces the configuration precedence:
+//! `CLI overrides -> Environment variables (MEGHADUTA__*) -> config.toml -> Defaults`.
+//! All configuration files MUST declare a top-level `version = 1` integer field and
+//! MUST NOT contain unknown or misspelled keys.
 
-/// Placeholder error type for $(System.Collections.Hashtable.name).
+use std::path::{Path, PathBuf};
+
+use secrecy::SecretString;
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+
+/// Expected configuration schema version.
+pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+
+/// Default maximum message size in bytes (35 MB / 36,700,160 bytes).
+pub const DEFAULT_MAX_MESSAGE_SIZE_BYTES: usize = 36_700_160;
+
+/// Default connection inactivity timeout in seconds.
+pub const DEFAULT_INACTIVITY_TIMEOUT_SECS: u64 = 30;
+
+/// Errors returned by configuration loading, parsing, and validation.
 #[derive(Debug, thiserror::Error)]
-pub enum MeghadutaConfigError {
-    /// Operation not yet implemented in this scaffolded crate.
-    #[error("not yet implemented")]
-    Unimplemented,
+pub enum ConfigError {
+    /// Failed to read a configuration file from disk.
+    #[error("failed to read configuration file '{path}': {source}")]
+    Io {
+        /// Path that failed to load.
+        path: PathBuf,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// TOML syntax or schema deserialization error (including unknown fields).
+    #[error("configuration TOML parse error: {0}")]
+    Parse(#[from] toml::de::Error),
+
+    /// Configuration schema version is unsupported.
+    #[error("unsupported configuration version {found}; expected {CONFIG_SCHEMA_VERSION}")]
+    UnsupportedVersion {
+        /// Version integer found in the configuration file.
+        found: u32,
+    },
+
+    /// Semantic validation failure for one or more configuration values.
+    #[error("configuration validation failed for '{field}': {reason}")]
+    Validation {
+        /// Dotted configuration field path.
+        field: &'static str,
+        /// Explanation of the constraint violation.
+        reason: String,
+    },
 }
 
-/// Returns the crate identifier for smoke testing.
-pub fn crate_name() -> &'static str {
-    "meghaduta-config"
+/// Top-level MeghaDūta server configuration.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    /// Schema version (MUST be `1`).
+    pub version: u32,
+    /// Core server settings.
+    #[serde(default)]
+    pub server: ServerSection,
+    /// SMTP daemon settings.
+    #[serde(default)]
+    pub smtp: SmtpSection,
+    /// IMAP daemon settings.
+    #[serde(default)]
+    pub imap: ImapSection,
+    /// POP3 daemon settings.
+    #[serde(default)]
+    pub pop3: Pop3Section,
+    /// Storage backend settings.
+    #[serde(default)]
+    pub storage: StorageSection,
+    /// TLS certificate and key settings.
+    #[serde(default)]
+    pub tls: TlsSection,
+    /// Telemetry and logging settings.
+    #[serde(default)]
+    pub telemetry: TelemetrySection,
+    /// Security policy settings.
+    #[serde(default)]
+    pub security: SecuritySection,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_SCHEMA_VERSION,
+            server: ServerSection::default(),
+            smtp: SmtpSection::default(),
+            imap: ImapSection::default(),
+            pop3: Pop3Section::default(),
+            storage: StorageSection::default(),
+            tls: TlsSection::default(),
+            telemetry: TelemetrySection::default(),
+            security: SecuritySection::default(),
+        }
+    }
+}
+
+/// Core server identity and transport limits.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ServerSection {
+    /// Fully qualified domain name announced in SMTP banners.
+    pub hostname: String,
+    /// Maximum accepted message size in octets.
+    pub max_message_size_bytes: usize,
+    /// Inactivity timeout in seconds before aborting idle connections.
+    pub inactivity_timeout_secs: u64,
+    /// Maximum global concurrent connections.
+    pub max_connections: usize,
+    /// Maximum concurrent connections from a single IP address.
+    pub max_connections_per_ip: usize,
+}
+
+impl Default for ServerSection {
+    fn default() -> Self {
+        Self {
+            hostname: "localhost".to_string(),
+            max_message_size_bytes: DEFAULT_MAX_MESSAGE_SIZE_BYTES,
+            inactivity_timeout_secs: DEFAULT_INACTIVITY_TIMEOUT_SECS,
+            max_connections: 1024,
+            max_connections_per_ip: 32,
+        }
+    }
+}
+
+/// SMTP listener addresses and transaction limits.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SmtpSection {
+    /// Port 25 relay listener address.
+    pub relay_listen: String,
+    /// Port 587 STARTTLS submission listener address.
+    pub submission_listen: String,
+    /// Port 465 implicit TLS submission listener address.
+    pub submissions_listen: String,
+    /// Maximum recipients (`RCPT TO`) per transaction.
+    pub max_recipients: usize,
+}
+
+impl Default for SmtpSection {
+    fn default() -> Self {
+        Self {
+            relay_listen: "0.0.0.0:25".to_string(),
+            submission_listen: "0.0.0.0:587".to_string(),
+            submissions_listen: "0.0.0.0:465".to_string(),
+            max_recipients: 100,
+        }
+    }
+}
+
+/// IMAP4rev2 listener addresses.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ImapSection {
+    /// Port 993 implicit TLS IMAP listener address.
+    pub listen: String,
+}
+
+impl Default for ImapSection {
+    fn default() -> Self {
+        Self {
+            listen: "0.0.0.0:993".to_string(),
+        }
+    }
+}
+
+/// POP3 listener addresses.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Pop3Section {
+    /// Port 995 implicit TLS POP3 listener address.
+    pub listen: String,
+}
+
+impl Default for Pop3Section {
+    fn default() -> Self {
+        Self {
+            listen: "0.0.0.0:995".to_string(),
+        }
+    }
+}
+
+/// Storage backend selection and filesystem paths.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct StorageSection {
+    /// Storage backend identifier (`maildir` in v0.1.0).
+    pub backend: String,
+    /// Root Maildir++ directory path.
+    pub maildir_root: PathBuf,
+    /// Queue and delivery spool directory path.
+    pub spool_dir: PathBuf,
+}
+
+impl Default for StorageSection {
+    fn default() -> Self {
+        Self {
+            backend: "maildir".to_string(),
+            maildir_root: PathBuf::from("/var/mail/meghaduta"),
+            spool_dir: PathBuf::from("/var/spool/meghaduta"),
+        }
+    }
+}
+
+/// TLS certificate and private key paths.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TlsSection {
+    /// Path to PEM-encoded certificate chain.
+    pub cert_path: PathBuf,
+    /// Path to PEM-encoded private key.
+    pub key_path: PathBuf,
+}
+
+impl Default for TlsSection {
+    fn default() -> Self {
+        Self {
+            cert_path: PathBuf::from("/etc/meghaduta/tls/fullchain.pem"),
+            key_path: PathBuf::from("/etc/meghaduta/tls/privkey.pem"),
+        }
+    }
+}
+
+/// Telemetry and structured logging configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TelemetrySection {
+    /// Log level filter (`trace`, `debug`, `info`, `warn`, `error`).
+    pub level: String,
+    /// Emit structured JSON logs instead of human-readable lines.
+    pub json: bool,
+}
+
+impl Default for TelemetrySection {
+    fn default() -> Self {
+        Self {
+            level: "info".to_string(),
+            json: true,
+        }
+    }
+}
+
+/// Platform security configuration (secrets wrapped in [`SecretString`]).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SecuritySection {
+    /// Optional operator admin secret token (never logged).
+    pub admin_token: Option<SecretString>,
+    /// Require TLS before permitting SASL authentication (RFC 8314).
+    pub require_tls_for_auth: Option<bool>,
+}
+
+/// Trait implemented by subsystems supporting safe runtime configuration hot-reload.
+pub trait Configurable {
+    /// Applies updated safe runtime properties from `next` without dropping active connections.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if the new configuration cannot be applied safely.
+    fn reconfigure(&mut self, next: &ServerConfig) -> Result<(), ConfigError>;
+}
+
+/// Broadcasts hot-reloaded [`ServerConfig`] snapshots to subscribers.
+#[derive(Debug, Clone)]
+pub struct ConfigReloader {
+    sender: watch::Sender<ServerConfig>,
+}
+
+impl ConfigReloader {
+    /// Creates a new reloader initialized with `initial`.
+    #[must_use]
+    pub fn new(initial: ServerConfig) -> Self {
+        let (sender, _) = watch::channel(initial);
+        Self { sender }
+    }
+
+    /// Subscribes to configuration updates.
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<ServerConfig> {
+        self.sender.subscribe()
+    }
+
+    /// Publishes a validated configuration snapshot to all subscribers.
+    pub fn publish(&self, next: ServerConfig) {
+        let _ = self.sender.send(next);
+    }
+}
+
+/// Loads, parses, applies `MEGHADUTA__*` environment overrides, and validates a TOML config file.
+///
+/// # Errors
+///
+/// Returns [`ConfigError`] if the file cannot be read, contains invalid TOML or unknown keys,
+/// specifies an unsupported `version`, or violates semantic constraints.
+pub fn load_config(path: &Path) -> Result<ServerConfig, ConfigError> {
+    let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut cfg = parse_config_str(&raw)?;
+    apply_env_overrides(&mut cfg)?;
+    validate_config(&cfg)?;
+    Ok(cfg)
+}
+
+/// Parses and validates a [`ServerConfig`] from a TOML string without reading the filesystem.
+///
+/// # Errors
+///
+/// Returns [`ConfigError`] if parsing or validation fails.
+pub fn parse_config_str(toml_str: &str) -> Result<ServerConfig, ConfigError> {
+    let cfg: ServerConfig = toml::from_str(toml_str)?;
+    validate_config(&cfg)?;
+    Ok(cfg)
+}
+
+/// Validates schema version and semantic invariants on a [`ServerConfig`].
+///
+/// # Errors
+///
+/// Returns [`ConfigError::UnsupportedVersion`] or [`ConfigError::Validation`] on failure.
+pub fn validate_config(cfg: &ServerConfig) -> Result<(), ConfigError> {
+    if cfg.version != CONFIG_SCHEMA_VERSION {
+        return Err(ConfigError::UnsupportedVersion { found: cfg.version });
+    }
+    if cfg.server.hostname.trim().is_empty() {
+        return Err(ConfigError::Validation {
+            field: "server.hostname",
+            reason: "hostname must not be empty".to_string(),
+        });
+    }
+    if cfg.server.max_message_size_bytes == 0 {
+        return Err(ConfigError::Validation {
+            field: "server.max_message_size_bytes",
+            reason: "max_message_size_bytes must be greater than zero".to_string(),
+        });
+    }
+    if cfg.server.inactivity_timeout_secs == 0 {
+        return Err(ConfigError::Validation {
+            field: "server.inactivity_timeout_secs",
+            reason: "inactivity_timeout_secs must be greater than zero".to_string(),
+        });
+    }
+    if cfg.smtp.max_recipients == 0 {
+        return Err(ConfigError::Validation {
+            field: "smtp.max_recipients",
+            reason: "max_recipients must be greater than zero".to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn apply_env_overrides(cfg: &mut ServerConfig) -> Result<(), ConfigError> {
+    if let Ok(hostname) = std::env::var("MEGHADUTA__SERVER__HOSTNAME") {
+        cfg.server.hostname = hostname;
+    }
+    if let Ok(level) = std::env::var("MEGHADUTA__TELEMETRY__LEVEL") {
+        cfg.telemetry.level = level;
+    }
+    if let Ok(max_size) = std::env::var("MEGHADUTA__SERVER__MAX_MESSAGE_SIZE_BYTES") {
+        cfg.server.max_message_size_bytes =
+            max_size
+                .parse::<usize>()
+                .map_err(|err| ConfigError::Validation {
+                    field: "server.max_message_size_bytes",
+                    reason: format!(
+                        "invalid integer in MEGHADUTA__SERVER__MAX_MESSAGE_SIZE_BYTES: {err}"
+                    ),
+                })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -18,7 +383,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn smoke_test() {
-        assert_eq!(crate_name(), "meghaduta-config");
+    fn parses_valid_v1_config() -> Result<(), ConfigError> {
+        let toml = r#"
+version = 1
+
+[server]
+hostname = "mx1.meghaduta.dev"
+max_message_size_bytes = 36700160
+inactivity_timeout_secs = 30
+
+[smtp]
+relay_listen = "0.0.0.0:25"
+"#;
+        let cfg = parse_config_str(toml)?;
+        assert_eq!(cfg.version, 1);
+        assert_eq!(cfg.server.hostname, "mx1.meghaduta.dev");
+        assert_eq!(cfg.smtp.max_recipients, 100);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unknown_keys() {
+        let toml = r#"
+version = 1
+
+[server]
+unknown_typo_key = true
+"#;
+        assert!(matches!(parse_config_str(toml), Err(ConfigError::Parse(_))));
+    }
+
+    #[test]
+    fn rejects_unsupported_version() {
+        let toml = "version = 2\n";
+        assert!(matches!(
+            parse_config_str(toml),
+            Err(ConfigError::UnsupportedVersion { found: 2 })
+        ));
     }
 }
