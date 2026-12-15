@@ -690,12 +690,9 @@ dependencies = [
  "bytes",
  "chrono",
  "meghaduta-events",
- "meghaduta-lifecycle",
- "meghaduta-security",
- "secrecy",
+ "serde",
  "thiserror 2.0.21",
  "uuid",
- "zeroize",
 ]
 
 [[package]]
