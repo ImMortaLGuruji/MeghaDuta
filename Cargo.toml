@@ -61,6 +61,7 @@ async-trait = "0.1"
 
 # Serialization & configuration
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
 toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 
 # Error handling
