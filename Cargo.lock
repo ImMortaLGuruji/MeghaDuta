@@ -793,8 +793,8 @@ dependencies = [
  "async-trait",
  "chrono",
  "meghaduta-domain",
+ "serde",
  "thiserror 2.0.21",
- "tokio",
  "uuid",
 ]
 
@@ -860,6 +860,7 @@ dependencies = [
  "bytes",
  "chrono",
  "meghaduta-domain",
+ "meghaduta-queue",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

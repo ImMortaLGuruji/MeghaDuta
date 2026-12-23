@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 thiserror = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+serde = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 meghaduta-domain = { workspace = true }

@@ -1,19 +1,24 @@
-//! POSIX atomic Maildir++ storage adapters (`MailRepository`, `MailboxRepository`, `MetadataRepository`).
+//! POSIX atomic Maildir++ storage adapters and spool repositories.
 //!
 //! Enforces crash-consistent `tmp/ -> fsync -> rename -> new/` delivery,
 //! Maildir++ `.Folder/` subdirectories, monotonic `.uidlist` tracking,
-//! `:2,S` flag renames in `cur/`, and path-traversal validation.
+//! `:2,S` flag renames in `cur/`, path-traversal validation, and durable
+//! `$SPOOL_DIR/queue/` + `$SPOOL_DIR/delivery/` repositories.
 
 mod atomic;
+pub mod delivery_repo;
 pub mod mail_repo;
 pub mod mailbox_repo;
 pub mod metadata_repo;
+pub mod queue_repo;
 
 use std::path::PathBuf;
 
+pub use delivery_repo::FilesystemDeliveryRepository;
 pub use mail_repo::MaildirMailRepository;
 pub use mailbox_repo::MaildirMailboxRepository;
 pub use metadata_repo::MaildirMetadataRepository;
+pub use queue_repo::FilesystemQueueStorage;
 
 /// Errors returned by Maildir++ storage configuration and operations.
 #[derive(Debug, thiserror::Error)]
@@ -37,17 +42,17 @@ mod tests {
     use super::*;
     use bytes::Bytes;
     use meghaduta_domain::{
-        AuthVerdict, DomainError, EmailAddress, Envelope, Flag, FlagSet, FolderId, ForwardPath,
-        Hostname, Mail, MailMetadata, MailRepository, MailboxRepository, MetadataRepository,
-        ReversePath,
+        AuthVerdict, Delivery, DeliveryRepository, DeliveryStatus, DomainError, EmailAddress,
+        Envelope, Flag, FlagSet, FolderId, ForwardPath, Hostname, Mail, MailId, MailMetadata,
+        MailRepository, MailboxRepository, MetadataRepository, RetryPolicy, ReversePath,
     };
+    use meghaduta_queue::{JobStatus, QueueService, QueueStorage};
+    use std::sync::Arc;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn maildir_end_to_end_store_flags_and_expunge() -> Result<(), DomainError> {
-        let base = std::env::temp_dir().join(format!(
-            "meghaduta_test_{}",
-            meghaduta_domain::MailId::new()
-        ));
+        let base = std::env::temp_dir().join(format!("meghaduta_test_{}", MailId::new()));
         let mail_repo = MaildirMailRepository::new(base.clone(), "mx1.test");
         let mailbox_repo = MaildirMailboxRepository::new(base.clone());
         let meta_repo = MaildirMetadataRepository::new(base.clone());
@@ -107,5 +112,59 @@ mod tests {
             .ensure_folder("../root", &FolderId::inbox())
             .await;
         assert!(matches!(res, Err(DomainError::UnsafeIdentifier { .. })));
+    }
+
+    #[tokio::test]
+    async fn filesystem_queue_claims_reclaims_stale_lease_and_completes() -> Result<(), DomainError>
+    {
+        let spool = std::env::temp_dir().join(format!("meghaduta_spool_{}", MailId::new()));
+        let storage = Arc::new(FilesystemQueueStorage::new(spool.clone()));
+        let svc = QueueService::new(storage.clone());
+
+        let job = svc.enqueue_mail(MailId::new(), 1, 3).await?;
+        // Claim with 0ms lease so it expires immediately for stale-lease reclamation test.
+        let claimed = svc
+            .claim("worker-a", Duration::from_millis(0))
+            .await?
+            .ok_or_else(|| DomainError::NotFound("expected job".to_string()))?;
+        assert_eq!(claimed.job_id, job.job_id);
+        assert_eq!(claimed.attempts, 1);
+
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let reclaimed = svc
+            .claim("worker-b", Duration::from_secs(30))
+            .await?
+            .ok_or_else(|| DomainError::NotFound("expected reclaimed job".to_string()))?;
+        assert_eq!(reclaimed.job_id, job.job_id);
+        assert_eq!(reclaimed.attempts, 2);
+
+        // Wrong worker cannot complete.
+        assert!(svc.ack_complete(&job.job_id, "worker-a").await.is_err());
+        svc.ack_complete(&job.job_id, "worker-b").await?;
+        let final_job = storage.load(&job.job_id).await?;
+        assert!(matches!(final_job.status, JobStatus::Completed));
+
+        let _ = tokio::fs::remove_dir_all(&spool).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn filesystem_delivery_repo_saves_loads_and_lists_due() -> Result<(), DomainError> {
+        let spool = std::env::temp_dir().join(format!("meghaduta_dlv_{}", MailId::new()));
+        let repo = FilesystemDeliveryRepository::new(spool.clone());
+        let rcpt = EmailAddress::parse("bob@example.org")?;
+        let mut dlv = Delivery::new(MailId::new(), rcpt, RetryPolicy::default());
+        repo.save(&dlv).await?;
+
+        let due = repo.list_due(10).await?;
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].delivery_id, dlv.delivery_id);
+
+        dlv.status = DeliveryStatus::Delivered;
+        repo.save(&dlv).await?;
+        assert!(repo.list_due(10).await?.is_empty());
+
+        let _ = tokio::fs::remove_dir_all(&spool).await;
+        Ok(())
     }
 }
