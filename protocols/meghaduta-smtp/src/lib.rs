@@ -1,24 +1,273 @@
-//! RFC 5321/6409 SMTP server state machine, STARTTLS, SASL AUTH, and Two-Phase Ingress.
+//! RFC 5321/6409 SMTP server state machine, `STARTTLS`, SASL AUTH, and Two-Phase Ingress.
+//!
+//! Enforces MeghaDūta's SMTP security and framing invariants:
+//! - 1,000-octet line length ceiling (RFC 5321 §4.5.3.1.6).
+//! - Strict `<CRLF>` line endings (rejecting bare `<LF>`, bare `<CR>`, and `NUL`).
+//! - Byte-level dot-unstuffing (`..` -> `.`) in `DATA` streams.
+//! - In-band `550 5.7.1` rejection when policy processors (e.g., DMARC) reject a message.
+//! - `BDAT`/`CHUNKING` and `VRFY`/`EXPN` disabled.
 
-/// Placeholder error type for $(System.Collections.Hashtable.name).
-#[derive(Debug, thiserror::Error)]
-pub enum MeghadutaSmtpError {
-    /// Operation not yet implemented in this scaffolded crate.
-    #[error("not yet implemented")]
-    Unimplemented,
-}
+pub mod codec;
+pub mod command;
+pub mod error;
+pub mod server;
+pub mod session;
 
-/// Returns the crate identifier for smoke testing.
-pub fn crate_name() -> &'static str {
-    "meghaduta-smtp"
-}
+pub use codec::{CodecMode, SmtpCodec, SmtpFrame, MAX_SMTP_LINE_LEN};
+pub use command::{ParseCommandError, SmtpCommand};
+pub use error::SmtpError;
+pub use server::SmtpServer;
+pub use session::{
+    IngressNotifier, NoopIngressNotifier, SmtpConfig, SmtpListenerMode, SmtpSession,
+    MAX_CONSECUTIVE_ERRORS,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use meghaduta_domain::{
+        DomainError, Mail, MailId, MailProcessor, MailRepository, ProcessingContext,
+        ProcessorOutcome, ProcessorOutput,
+    };
+    use meghaduta_security::CryptoPolicy;
+    use std::collections::HashMap;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::sync::Mutex;
 
-    #[test]
-    fn smoke_test() {
-        assert_eq!(crate_name(), "meghaduta-smtp");
+    #[derive(Default)]
+    struct InMemoryMailRepo {
+        stored: Mutex<HashMap<MailId, Mail>>,
+    }
+
+    #[async_trait]
+    impl MailRepository for InMemoryMailRepo {
+        async fn store(&self, mail: &Mail) -> Result<(), DomainError> {
+            self.stored.lock().await.insert(mail.id, mail.clone());
+            Ok(())
+        }
+
+        async fn load(&self, id: &MailId) -> Result<Mail, DomainError> {
+            self.stored
+                .lock()
+                .await
+                .get(id)
+                .cloned()
+                .ok_or_else(|| DomainError::NotFound(id.to_string()))
+        }
+
+        async fn delete(&self, id: &MailId) -> Result<(), DomainError> {
+            self.stored.lock().await.remove(id);
+            Ok(())
+        }
+    }
+
+    struct RejectDmarcProcessor;
+
+    #[async_trait]
+    impl MailProcessor for RejectDmarcProcessor {
+        fn id(&self) -> &'static str {
+            "dmarc-reject-test"
+        }
+
+        async fn execute(
+            &self,
+            _mail: Arc<Mail>,
+            _ctx: &ProcessingContext,
+        ) -> Result<(ProcessorOutcome, ProcessorOutput), DomainError> {
+            Ok((
+                ProcessorOutcome::Reject {
+                    smtp_code: 550,
+                    enhanced_code: "5.7.1",
+                    message: "DMARC policy reject".to_string(),
+                },
+                ProcessorOutput::None,
+            ))
+        }
+    }
+
+    fn test_config() -> SmtpConfig {
+        SmtpConfig {
+            hostname: "mx1.meghaduta.test".to_string(),
+            max_message_bytes: 1024 * 1024,
+            max_recipients: 100,
+            inactivity_timeout: Duration::from_secs(5),
+            mode: SmtpListenerMode::Relay,
+            tls: None,
+            crypto_policy: CryptoPolicy::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn smtp_session_accepts_dot_stuffed_mail_and_stores() -> Result<(), SmtpError> {
+        let repo = Arc::new(InMemoryMailRepo::default());
+        let notifier = Arc::new(NoopIngressNotifier);
+        let mut session = SmtpSession::new(
+            test_config(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            false,
+            repo.clone(),
+            None,
+            vec![],
+            notifier,
+        );
+
+        let (mut client, mut server) = tokio::io::duplex(8192);
+        let server_task = tokio::spawn(async move { session.run(&mut server).await });
+
+        let (c_read, mut c_write) = tokio::io::split(&mut client);
+        let mut lines = BufReader::new(c_read).lines();
+
+        let greeting = lines.next_line().await?.unwrap_or_default();
+        assert!(greeting.starts_with("220 "));
+
+        c_write.write_all(b"EHLO client.example.com\r\n").await?;
+        loop {
+            let l = lines.next_line().await?.unwrap_or_default();
+            if l.starts_with("250 ") {
+                break;
+            }
+        }
+
+        c_write
+            .write_all(b"MAIL FROM:<alice@example.com>\r\n")
+            .await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("250 "));
+
+        c_write.write_all(b"RCPT TO:<bob@example.org>\r\n").await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("250 "));
+
+        c_write.write_all(b"DATA\r\n").await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("354 "));
+
+        c_write
+            .write_all(b"Subject: Test\r\n\r\n..leading dot\r\n.\r\n")
+            .await?;
+        let data_resp = lines.next_line().await?.unwrap_or_default();
+        assert!(data_resp.starts_with("250 2.0.0 OK"));
+
+        c_write.write_all(b"QUIT\r\n").await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("221 "));
+
+        let res = server_task
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))??;
+        assert!(!res);
+
+        let stored = repo.stored.lock().await;
+        assert_eq!(stored.len(), 1);
+        let mail = stored
+            .values()
+            .next()
+            .ok_or_else(|| DomainError::NotFound("stored mail".to_string()))?;
+        assert_eq!(
+            mail.message.as_slice(),
+            b"Subject: Test\r\n\r\n.leading dot\r\n"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn smtp_inband_dmarc_rejects_with_550_5_7_1() -> Result<(), SmtpError> {
+        let repo = Arc::new(InMemoryMailRepo::default());
+        let notifier = Arc::new(NoopIngressNotifier);
+        let mut session = SmtpSession::new(
+            test_config(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            false,
+            repo.clone(),
+            None,
+            vec![Arc::new(RejectDmarcProcessor)],
+            notifier,
+        );
+
+        let (mut client, mut server) = tokio::io::duplex(8192);
+        let server_task = tokio::spawn(async move { session.run(&mut server).await });
+
+        let (c_read, mut c_write) = tokio::io::split(&mut client);
+        let mut lines = BufReader::new(c_read).lines();
+        let _ = lines.next_line().await?;
+
+        c_write.write_all(b"HELO bad.example\r\n").await?;
+        let _ = lines.next_line().await?;
+        c_write
+            .write_all(b"MAIL FROM:<spoof@example.com>\r\n")
+            .await?;
+        let _ = lines.next_line().await?;
+        c_write.write_all(b"RCPT TO:<bob@example.org>\r\n").await?;
+        let _ = lines.next_line().await?;
+        c_write.write_all(b"DATA\r\n").await?;
+        let _ = lines.next_line().await?;
+        c_write
+            .write_all(b"Subject: Spoof\r\n\r\nhi\r\n.\r\n")
+            .await?;
+
+        let resp = lines.next_line().await?.unwrap_or_default();
+        assert!(resp.starts_with("550 5.7.1"));
+        c_write.write_all(b"QUIT\r\n").await?;
+        let _ = lines.next_line().await?;
+        let _ = server_task.await;
+        assert!(repo.stored.lock().await.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn smtp_rejects_bare_lf_smuggling_and_disables_bdat() -> Result<(), SmtpError> {
+        let repo = Arc::new(InMemoryMailRepo::default());
+        let mut session = SmtpSession::new(
+            test_config(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            false,
+            repo,
+            None,
+            vec![],
+            Arc::new(NoopIngressNotifier),
+        );
+
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let server_task = tokio::spawn(async move { session.run(&mut server).await });
+
+        let (c_read, mut c_write) = tokio::io::split(&mut client);
+        let mut lines = BufReader::new(c_read).lines();
+        let _ = lines.next_line().await?;
+
+        c_write.write_all(b"BDAT 10\r\n").await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("502 "));
+
+        // Bare LF triggers immediate 500 and error termination.
+        c_write.write_all(b"NOOP\n").await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("500 "));
+        let res = server_task
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        assert!(matches!(res, Err(SmtpError::SmugglingViolation)));
+        Ok(())
     }
 }

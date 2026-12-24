@@ -832,15 +832,18 @@ dependencies = [
 name = "meghaduta-smtp"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "bytes",
  "meghaduta-domain",
- "meghaduta-lifecycle",
  "meghaduta-networking",
  "meghaduta-security",
+ "secrecy",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -10,11 +10,14 @@ workspace = true
 
 [dependencies]
 thiserror = { workspace = true }
+async-trait = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
+tokio-rustls = { workspace = true }
 bytes = { workspace = true }
 tracing = { workspace = true }
+secrecy = { workspace = true }
+uuid = { workspace = true }
 meghaduta-domain = { workspace = true }
 meghaduta-networking = { workspace = true }
 meghaduta-security = { workspace = true }
-meghaduta-lifecycle = { workspace = true }
