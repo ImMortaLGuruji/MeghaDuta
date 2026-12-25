@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 thiserror = { workspace = true }
 async-trait = { workspace = true }
+tokio = { workspace = true }
 tracing = { workspace = true }
-meghaduta-domain = { workspace = true }
 hickory-resolver = { workspace = true }
+meghaduta-domain = { workspace = true }

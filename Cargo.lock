@@ -665,10 +665,13 @@ name = "meghaduta-delivery"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
+ "chrono",
  "meghaduta-domain",
  "meghaduta-networking",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -679,6 +682,7 @@ dependencies = [
  "hickory-resolver",
  "meghaduta-domain",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 
