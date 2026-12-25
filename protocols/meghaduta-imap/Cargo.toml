@@ -14,8 +14,14 @@ tokio = { workspace = true }
 tokio-util = { workspace = true }
 bytes = { workspace = true }
 tracing = { workspace = true }
+secrecy = { workspace = true }
 meghaduta-domain = { workspace = true }
+meghaduta-events = { workspace = true }
 meghaduta-mailbox = { workspace = true }
 meghaduta-networking = { workspace = true }
 meghaduta-security = { workspace = true }
-meghaduta-lifecycle = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }

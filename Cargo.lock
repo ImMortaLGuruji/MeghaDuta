@@ -710,16 +710,20 @@ dependencies = [
 name = "meghaduta-imap"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "bytes",
+ "chrono",
  "meghaduta-domain",
- "meghaduta-lifecycle",
+ "meghaduta-events",
  "meghaduta-mailbox",
  "meghaduta-networking",
  "meghaduta-security",
+ "secrecy",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
