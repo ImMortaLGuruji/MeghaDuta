@@ -15,5 +15,6 @@ tokio = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
 tracing = { workspace = true }
+uuid = { workspace = true }
 meghaduta-domain = { workspace = true }
 meghaduta-networking = { workspace = true }

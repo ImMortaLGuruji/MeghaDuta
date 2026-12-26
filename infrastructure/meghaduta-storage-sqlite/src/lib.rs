@@ -1,6 +1,6 @@
 //! Embedded SQLite relational metadata adapter (planned Phase 2: v0.2.0).
 
-/// Placeholder error type for $(System.Collections.Hashtable.name).
+/// Placeholder error type for `meghaduta-storage-sqlite`.
 #[derive(Debug, thiserror::Error)]
 pub enum MeghadutaStorageSqliteError {
     /// Operation not yet implemented in this scaffolded crate.

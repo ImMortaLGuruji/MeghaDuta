@@ -1,45 +1,44 @@
 # pop3d
 
-**Architectural layer:** Application
-**Workspace path:** `apps/pop3d/`
+**Architectural layer:** Application Binary (Layer 1)  
+**Workspace path:** `apps/pop3d/`  
+**Status:** Implemented
 
-Standalone POP3 access daemon composition root.
-
----
-
-## Responsibility
-
-Standalone POP3 access daemon composition root.
+Composition root for the standalone POP3 daemon (default Port 995).
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** CLI: `pop3d [--config <PATH>] [--port <PORT>]`
 
-**This crate MUST NOT depend on:** `library crates must not depend on apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/00_start_here/quickstart.md](../../docs/00_start_here/quickstart.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/main.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `anyhow`, `async-trait`, `tokio`, `clap`, `tracing`, `secrecy`, `meghaduta-config`, `meghaduta-telemetry`, `meghaduta-networking`, `meghaduta-security`, `meghaduta-domain`, `meghaduta-pop3`, `meghaduta-storage-maildir`
+- **MUST NOT depend on:** library crates must never depend on `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- MUST lock mailboxes exclusively against concurrent POP3 sessions.
-- MUST NOT permit concurrent POP3 access to a locked mailbox.
+- Warns loudly if TLS certificates are absent; holds exclusive per-user `Pop3LockManager` locks.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p pop3d
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** RFC 1939, RFC 2449, RFC 8314
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

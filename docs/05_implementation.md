@@ -10,16 +10,16 @@ This document establishes the engineering standards, testing architecture, conti
 
 A reliable messaging server must operate continuously without memory leaks, deadlocks, or unexpected crashes. Developing software in Rust requires adhering to strict coding idioms, disciplined error modeling, and defensive resource management.
 
-```
-+-------------------------------------------------------------------------+
-| RUST ENGINEERING INVARIANTS                                             |
-|                                                                         |
-|  1. Explicit Error Enums: thiserror for libraries; anyhow for binaries. |
-|  2. Zero Unchecked Panics: Zero unwrap()/expect() in library crates.    |
-|  3. Safe Rust Mandate: unsafe isolated with // SAFETY: justifications.  |
-|  4. Zero Memory Leaks: Deterministic RAII and Drop zeroization.         |
-|  5. Allocation Discipline: Borrowed slices & Bytes over cloned Strings. |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    subgraph Invariants["RUST ENGINEERING INVARIANTS"]
+        direction TB
+        E1["1. Explicit Error Enums: thiserror for libs; anyhow for bins"]
+        E2["2. Zero Unchecked Panics: zero unwrap()/expect() in libs"]
+        E3["3. Safe Rust Mandate: unsafe_code = forbid workspace-wide"]
+        E4["4. Zero Memory Leaks: deterministic RAII & Drop zeroization"]
+        E5["5. Allocation Discipline: borrowed slices & Bytes"]
+    end
 ```
 
 <a id="11-error-handling-architecture"></a>
@@ -57,7 +57,7 @@ pub enum SmtpError {
 
 ### 1.2 The Safe Rust Invariant & `unsafe` Policy
 
-1. **Default Rule:** 100% safe Rust across all domain, protocol, and storage code.
+1. **Default Rule:** 100% safe Rust across the entire workspace, enforced globally via `unsafe_code = "forbid"` in the root `Cargo.toml`.
 2. **`unsafe` Restrictions:** The use of `unsafe` is strictly prohibited except where interacting with operating system FFI (e.g., POSIX filesystem flags). Where `unsafe` is unavoidable:
    - It MUST be isolated in a dedicated internal module.
    - It MUST be preceded by an explicit `// SAFETY:` comment explaining why the invariants required by the unsafe block are upheld.
@@ -66,7 +66,7 @@ pub enum SmtpError {
 ### 1.3 Memory Allocation & Secret Zeroization
 
 - **Streaming Payloads:** Message bodies and binary attachments MUST be passed using the `bytes::Bytes` reference-counted buffer type, preventing multi-megabyte heap allocations when traversing processors.
-- **Secret Zeroization:** Passwords, TLS private keys, and DKIM signing keys MUST be wrapped in `secrecy::Secret<T>`. Sensitive memory buffers MUST be automatically wiped with zeros upon drop via `zeroize::Zeroize`.
+- **Secret Zeroization:** Passwords, TLS private keys, and DKIM signing keys MUST be wrapped in `secrecy::SecretString` / `secrecy::SecretBox<T>` (aliased as `meghaduta_security::Secret<T>`). Sensitive memory buffers MUST be automatically wiped with zeros upon drop via `zeroize::Zeroize`.
 
 ### Summary
 
@@ -80,24 +80,14 @@ MeghaDūta enforces disciplined error handling via `thiserror`, eliminates panic
 
 A mail server cannot be validated solely through unit tests. Correctness requires verifying byte-level protocol framing, multi-component transaction flows, storage crash consistency, and adherence to RFC specifications.
 
-```
-+-------------------------------------------------------------------------+
-| THE MEGHADŪTA TESTING PYRAMID                                           |
-|                                                                         |
-|                / \                                                      |
-|               /   \      Tier 4: RFC Compliance & Fuzzing Suites        |
-|              /     \     (MIME parser fuzzing, external MTA testbeds)   |
-|             /-------\                                                   |
-|            /         \   Tier 3: End-to-End Integration Tests           |
-|           /           \  (Multi-component in-memory SMTP -> Maildir)    |
-|          /-------------\                                                |
-|         /               \  Tier 2: Repository Contract Test Suites      |
-|        /                 \ (Verifies all repository adapters match)     |
-|       /-------------------\                                             |
-|      /                     \ Tier 1: Deterministic Unit Tests          |
-|     /                       \(Domain value objects, parsers, codecs)    |
-|    +-------------------------+                                          |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart TB
+    T4["Tier 4: RFC Compliance & Fuzzing\n(MIME fuzzing, external MTA testbeds)"]
+    T3["Tier 3: End-to-End Integration\n(SMTP -> Queue -> Maildir -> IMAP -> POP3)"]
+    T2["Tier 2: Repository Contract Tests\n(All storage adapters match contracts)"]
+    T1["Tier 1: Deterministic Unit Tests\n(Value objects, parsers, codecs)"]
+
+    T4 --> T3 --> T2 --> T1
 ```
 
 ### 2.1 Testing Tiers
@@ -133,26 +123,22 @@ The testing pyramid combines fast deterministic unit tests, generic storage cont
 
 To maintain engineering quality across contributions, MeghaDūta enforces automated quality gates on every pull request. No code merges into `main` without passing all CI checks.
 
-```
-+-------------------------------------------------------------------------+
-| AUTOMATED CI VERIFICATION PIPELINE                                      |
-|                                                                         |
-|  [PR Submit]                                                            |
-|      │                                                                  |
-|      ├── Gate 1: Code Formatting (`cargo fmt --check`)                  |
-|      ├── Gate 2: Static Analysis (`cargo clippy -D warnings`)           |
-|      ├── Gate 3: Test Suite (`cargo test --workspace`)                  |
-|      ├── Gate 4: Documentation Completeness (`cargo doc --no-deps`)     |
-|      └── Gate 5: Security & Licensing Audit (`cargo audit && deny`)     |
-|      │                                                                  |
-|      ▼                                                                  |
-|  [Merge Approved]                                                       |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    PR["PR Submit"]
+    G1["Gate 1: cargo fmt --all -- --check"]
+    G2["Gate 2: cargo clippy --workspace --all-targets -- -D warnings"]
+    G3["Gate 3: cargo test --workspace"]
+    G4["Gate 4: RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps"]
+    G5["Gate 5: cargo audit & cargo deny check"]
+    OK["Merge Approved"]
+
+    PR --> G1 --> G2 --> G3 --> G4 --> G5 --> OK
 ```
 
 ### 3.1 The Five Quality Gates
 
-1. **Formatting Gate:** `cargo fmt --workspace --check` enforces standard Rust style.
+1. **Formatting Gate:** `cargo fmt --all -- --check` enforces standard Rust style.
 2. **Clippy Gate:** `cargo clippy --workspace --all-targets -- -D warnings` treats all linter warnings as fatal compilation errors.
 3. **Test Suite Gate:** `cargo test --workspace` executes all unit, contract, and integration suites with zero allowable failures.
 4. **Documentation Gate:** `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` guarantees that all public structs, traits, functions, and error variants are fully documented.
@@ -183,45 +169,39 @@ The v0.1.0 release establishes an **educational, standards-oriented, functional 
 - exposing useful structured logs,
 - passing automated integration tests.
 
-```
-+-------------------------------------------------------------------------+
-| v0.1.0 MVP CORE CAPABILITY MATRIX                                       |
-|                                                                         |
-|  Ingress Protocol  ──> RFC 5321 SMTP on 25 (relay), 587/465 (submission)  |
-|  Transport Sec.   ──> STARTTLS & Implicit TLS via rustls (TLS 1.3 / 1.2)   |
-|  Email Domain Auth/Policy──> In-band SPF (RFC 7208), DKIM (6376), DMARC (7489) |
-|  User Authentication─> SASL PLAIN / LOGIN over TLS (RFC 4954, RFC 4616) |
-|  MIME Parser      ──> RFC 2045-2049 streaming parser with Base64/QP     |
-|  Message Storage  ──> POSIX Maildir++ conventions with atomic rename delivery|
-|  Retrieval Access ──> RFC 9051 IMAP4rev2 server with RFC 2177 IDLE push     |
-|  Execution Model  ──> Sequential DAG-compatible pipeline executor       |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    subgraph Matrix["v0.1.0 MVP CORE CAPABILITY MATRIX"]
+        direction TB
+        C1["Ingress: RFC 5321 SMTP on 25 (relay), 587/465 (submission)"]
+        C2["Transport Sec: STARTTLS & Implicit TLS via rustls (TLS 1.3/1.2)"]
+        C3["Domain Auth: SPF (7208), fail-closed DKIM (6376), DMARC (7489)"]
+        C4["User Auth: SASL PLAIN / LOGIN over TLS (RFC 4954, 4616)"]
+        C5["MIME Parser: RFC 2045-2049 bounded parser with Base64/QP"]
+        C6["Storage: POSIX Maildir++ conventions with atomic rename"]
+        C7["Access: RFC 9051 IMAP4rev2 + RFC 2177 IDLE, RFC 1939 POP3"]
+        C8["Execution: Sequential DAG-compatible pipeline executor"]
+    end
 ```
 
 ### 4.1 Canonical MVP Implementation Order
 
 To avoid circular engineering blockers, implementation MUST follow this strict 10-step sequence:
 
-```
-1. Cargo Workspace Manifest & Platform Crates Layout
-      ↓
-2. Platform Kernel (lifecycle, config, events, telemetry, networking, security)
-      ↓
-3. Domain (meghaduta-domain: Mail, Mailbox, Metadata, Delivery, Port Traits: MailRepository, MailboxRepository, MetadataRepository, DeliveryRepository)
-      ↓
-4. MIME (meghaduta-mime: streaming RFC 2045-2049 parser)
-      ↓
-5. Maildir Storage (meghaduta-storage-maildir: MailRepository, MailboxRepository, MetadataRepository adapters)
-      ↓
-6. Minimal Queue & Delivery Spool (meghaduta-queue: ProcessingJob lifecycle & QueueStorage trait; meghaduta-storage-maildir: FilesystemQueueStorage & FilesystemDeliveryRepository adapters)
-      ↓
-7. SMTP (meghaduta-smtp: RFC 5321 server state machine & Two-Phase Ingress)
-      ↓
-8. IMAP (meghaduta-imap: RFC 9051 IMAP4rev2 server with RFC 2177 IDLE push capability)
-      ↓
-9. Outbound Delivery (meghaduta-delivery: DNS MX resolver & client transport)
-      ↓
-10. POP3 (meghaduta-pop3: RFC 1939 legacy retrieval daemon)
+```mermaid
+flowchart TD
+    S1["1. Cargo Workspace Manifest & Platform Crates Layout"]
+    S2["2. Platform Kernel (lifecycle, config, events, telemetry, networking, security)"]
+    S3["3. Domain (meghaduta-domain: models & repository port traits)"]
+    S4["4. MIME (meghaduta-mime: bounded RFC 2045-2049 parser)"]
+    S5["5. Maildir Storage (MailRepository, MailboxRepository, MetadataRepository)"]
+    S6["6. Queue & Delivery Spool (QueueStorage & FilesystemDeliveryRepository)"]
+    S7["7. SMTP (meghaduta-smtp: RFC 5321 & Two-Phase Ingress)"]
+    S8["8. IMAP (meghaduta-imap: RFC 9051 & RFC 2177 IDLE)"]
+    S9["9. Outbound Delivery (meghaduta-delivery: MX relay & DSNs)"]
+    S10["10. POP3 (meghaduta-pop3: RFC 1939 legacy retrieval)"]
+
+    S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7 --> S8 --> S9 --> S10
 ```
 
 > **Scope Boundary:** Search (`meghaduta-search`), advanced security processors, clustered database adapters, and dynamic plugin infrastructure are explicitly NOT required for the v0.1.0 MVP.
@@ -249,22 +229,14 @@ The v0.1.0 release establishes an educational, standards-oriented, functional ma
 
 MeghaDūta follows a phased evolutionary roadmap. The architectural separation between the Platform Kernel, Domain Engine, and Infrastructure Adapters allows advanced capabilities (database storage, search clustering, and distributed queues) to be introduced incrementally without modifying existing protocol logic.
 
-```
-+-------------------------------------------------------------------------+
-| EVOLUTIONARY ROADMAP MILESTONES                                         |
-|                                                                         |
-|  Phase 1: v0.1.0 MVP (Core Foundation) [MUST]                           |
-|  - Working SMTP ingress, SPF/DKIM/DMARC, Maildir storage, IMAP4rev2.    |
-|                                                                         |
-|  Phase 2: v0.2.0 (Relational Metadata & Full-Text Search) [TARGET]      |
-|  - Embedded SQLite metadata store, Tantivy full-text search, caching.   |
-|                                                                         |
-|  Phase 3: v0.3.0 (Clustered Scale & Parallel DAG Engine) [FUTURE]       |
-|  - Clustered PostgreSQL backend, concurrent wave DAG Scheduler, S3.     |
-|                                                                         |
-|  Phase 4: v1.0.0 (Enterprise Federation & Hardening) [FUTURE]           |
-|  - Automated ACME TLS, DANE (RFC 7672), MTA-STS, OpenPGP plugins.       |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    P1["Phase 1: v0.1.0 MVP [MUST]\nSMTP, SPF/DKIM/DMARC,\nMaildir, IMAP4rev2"]
+    P2["Phase 2: v0.2.0 [TARGET]\nSQLite WAL metadata,\nTantivy search, caching"]
+    P3["Phase 3: v0.3.0 [FUTURE]\nClustered PostgreSQL,\nparallel DAG Scheduler, S3"]
+    P4["Phase 4: v1.0.0 [FUTURE]\nACME TLS, DANE (7672),\nMTA-STS, OpenPGP plugins"]
+
+    P1 --> P2 --> P3 --> P4
 ```
 
 ### 5.1 Roadmap Phase Details
@@ -299,3 +271,32 @@ MeghaDūta follows a phased evolutionary roadmap. The architectural separation b
 ### Summary
 
 MeghaDūta evolves gracefully from a single-node educational server (v0.1.0) to an enterprise-grade clustered communication platform (v1.0.0), preserving domain boundaries and architectural invariants across all milestones.
+
+---
+
+## Chapter 6 - v0.1.0 Implementation Architecture, Shortcomings & Resolution Plan
+
+### 6.1 How v0.1.0 Was Achieved
+
+Every crate in the 27-crate workspace was implemented following the Canonical 10-Step MVP Implementation Order:
+
+| Layer                           | Crates                                                                                         | How It Was Achieved                                                                                                                                                                                                                                                                              | Why This Approach                                                                                                                                       |
+| :------------------------------ | :--------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Layer 4 (`kernel/`)**         | `lifecycle`, `config`, `events`, `scheduler`, `networking`, `security`, `telemetry`, `plugins` | 10-state FSM with topological wave shutdown; `deny_unknown_fields` TOML v1 loader; `tokio::sync::broadcast` causal event bus; `rustls` TLS 1.2+ & RAII `ConnectionLimiter`; Argon2id `FileAuthVerifier` & `secrecy::SecretString`.                                                               | Isolates runtime mechanics from email logic so domain and protocol crates remain deterministic and testable without network or disk side effects.       |
+| **Layer 3 (`mail/`)**           | `domain`, `mime`, `mailbox`, `queue`, `delivery`, `storage`, `search`                          | "Parse, Don't Validate" value objects (`EmailAddress`, `Hostname`, `FolderId`); 5 decoupled lifecycles; bounded RFC 2045-2049 parser (1,000-octet line, 64 KB header, 10 depth, 1,000 parts); SSRF & self-MX guardrails; RFC 3464 DSNs; in-band `SpfProcessor`/`DkimProcessor`/`DmarcProcessor`. | Eliminates parser differentials and DoS bombs at ingress, preserves DKIM payload immutability, and isolates outbound delivery from local mailbox state. |
+| **Layer 2 (`protocols/`)**      | `smtp`, `imap`, `pop3`                                                                         | `SmtpCodec` (dot-unstuffing, bare-LF/CR/NUL rejection), `STARTTLS`, SASL `PLAIN`/`LOGIN`, Two-Phase Ingress; `ImapSession` + RFC 2177 `IDLE` push; `Pop3Session` + `Pop3LockManager` exclusive locking.                                                                                          | Thin, isolated protocol adapters that translate RFC wire commands into domain port calls without sharing mutable state across protocols.                |
+| **Layer 5 (`infrastructure/`)** | `storage-maildir`, `dns-hickory`, `storage-sqlite` (stub), `storage-postgres` (stub)           | POSIX atomic `tmp/` -> `sync_all()` -> `rename()` -> `new/`; Maildir++ `.uidlist` & `:2,DFRST` flags; `$SPOOL_DIR/queue/` & `$SPOOL_DIR/delivery/` JSON stores; `HickoryDnsResolver` with 5s timeout.                                                                                            | Zero external database dependencies for v0.1.0, transparent on-disk inspection, and crash-consistent writes.                                            |
+| **Layer 1 (`apps/`)**           | `smtpd`, `imapd`, `pop3d`, `worker`, `meghaduta-cli`                                           | Composition roots wiring `ServerConfig`, `TlsConfig`, `FileAuthVerifier`, Maildir/DNS adapters, `worker` MIME + local `INBOX` delivery + outbound relay, and `meghaduta-cli` (`config-check`, `hash-password`, `user-add`, `mailbox-list`).                                                      | Keeps `anyhow` and concrete adapter selection exclusively at binary boundaries.                                                                         |
+
+### 6.2 Known v0.1.0 Shortcomings & Resolution Roadmap
+
+| Shortcoming in v0.1.0                                                                                                                     | Why Accepted for v0.1.0                                                                                                              | How & When It Will Be Resolved                                                                                                                                |
+| :---------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **O(N) directory scans in Maildir & JSON spool** (`list_references`, `claim_next`, `list_due`)                                            | Avoids external DB setup so v0.1.0 is self-contained on POSIX filesystems.                                                           | **v0.2.0:** Replace metadata/UID/queue scans with indexed ACID queries in `meghaduta-storage-sqlite` (WAL mode).                                              |
+| **In-process `Mutex` / `Pop3LockManager`** instead of OS `flock`                                                                          | Workspace enforces `unsafe_code = "forbid"`, and v0.1.0 targets single-process or non-contending access.                             | **v0.2.0:** Multi-process coordination via SQLite transactions and/or an isolated OS advisory `flock` module.                                                 |
+| **In-process `EventBus` (`tokio::sync::broadcast`)** does not cross OS process boundaries                                                 | Zero-dependency in-process `IDLE` push works cleanly in single-process / E2E tests.                                                  | **v0.2.0:** Cross-process `IDLE` wakeup via filesystem `notify` / polling on `$MAILDIR/new/` or local IPC.                                                    |
+| **Sequential `worker` pipeline** instead of parallel DAG waves                                                                            | Eliminates concurrent reduction complexity while keeping the `MailProcessor` dependency interface forward-compatible.                | **v0.3.0:** Enable concurrent wave-based execution in `meghaduta-scheduler::DagScheduler`.                                                                    |
+| **Partial DKIM/SPF evaluation** (`DkimProcessor` checks key presence/size & `l=` tag; `SpfProcessor` checks `ip4:`/`all` & 10-lookup cap) | Establishes the in-band `MailProcessor` pipeline and `550 5.7.1` DMARC rejection path without heavy crypto/recursive DNS complexity. | **v0.1.x / v0.2.0:** Add full RSA-SHA256 / Ed25519 DKIM body/header canonicalization verification and recursive SPF `include:`/`a`/`mx` expansion.            |
+| **Plain TCP outbound relay** in `OutboundRelayEngine`                                                                                     | Prioritizes RFC 5321 dot-stuffed relay, SSRF blocking, backoff, and DSN generation first.                                            | **v0.1.x:** Add opportunistic outbound `STARTTLS`; **v1.0.0:** Add DANE (RFC 7672) and MTA-STS (RFC 8461).                                                    |
+| **Core IMAP/POP3 command subset** (`BODYSTRUCTURE`, partial byte-range `FETCH`, and `SEARCH` date/header predicates omitted)              | Covers core MUA sync (`SELECT`, `FETCH`, `STORE`, `EXPUNGE`, `IDLE`) cleanly within MVP scope.                                       | **v0.2.0:** Expand `meghaduta-imap` `FETCH`/`SEARCH` grammar and wire `meghaduta-search` (Tantivy).                                                           |
+| **Windows Smart App Control (`os error 4551`)** blocks local `target/debug/build/*.exe` on host `C:\`                                     | Host OS security policy blocks unsigned build-script binaries outside a Dev Drive.                                                   | **Resolved operationally:** Run `cargo test` and `cargo doc` inside the `rust:1-slim` Docker container (or on a Windows Dev Drive / GitHub Actions Linux CI). |

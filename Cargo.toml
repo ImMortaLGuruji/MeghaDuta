@@ -91,7 +91,7 @@ clap = { version = "4", default-features = false, features = ["derive", "std", "
 # DNS
 hickory-resolver = { version = "0.24", default-features = false, features = ["tokio-runtime", "dnssec-ring"] }
 
-# Internal workspace crates — Layer 4: Platform Kernel
+# Internal workspace crates - Layer 4: Platform Kernel
 meghaduta-lifecycle = { path = "kernel/meghaduta-lifecycle" }
 meghaduta-config = { path = "kernel/meghaduta-config" }
 meghaduta-events = { path = "kernel/meghaduta-events" }
@@ -99,23 +99,23 @@ meghaduta-scheduler = { path = "kernel/meghaduta-scheduler" }
 meghaduta-networking = { path = "kernel/meghaduta-networking" }
 meghaduta-security = { path = "kernel/meghaduta-security" }
 meghaduta-telemetry = { path = "kernel/meghaduta-telemetry" }
-# meghaduta-plugins = { path = "kernel/meghaduta-plugins" } # Reserved for upcoming steps
+# meghaduta-plugins = { path = "kernel/meghaduta-plugins" } # Planned post-v0.1.0 dynamic plugins
 
-# Internal workspace crates — Layer 3: Mail Platform
+# Internal workspace crates - Layer 3: Mail Platform
 meghaduta-domain = { path = "mail/meghaduta-domain" }
-# meghaduta-mime = { path = "mail/meghaduta-mime" } # Reserved for Step 4
+meghaduta-mime = { path = "mail/meghaduta-mime" }
 meghaduta-mailbox = { path = "mail/meghaduta-mailbox" }
 meghaduta-queue = { path = "mail/meghaduta-queue" }
 meghaduta-delivery = { path = "mail/meghaduta-delivery" }
-# meghaduta-storage = { path = "mail/meghaduta-storage" } # Reserved for Step 5
-meghaduta-search = { path = "mail/meghaduta-search" }
+# meghaduta-storage = { path = "mail/meghaduta-storage" } # Optional multi-repo coordinator
+# meghaduta-search = { path = "mail/meghaduta-search" } # Planned Phase 2 (v0.2.0)
 
-# Internal workspace crates — Layer 2: Protocol Daemons
+# Internal workspace crates - Layer 2: Protocol Daemons
 meghaduta-smtp = { path = "protocols/meghaduta-smtp" }
 meghaduta-imap = { path = "protocols/meghaduta-imap" }
 meghaduta-pop3 = { path = "protocols/meghaduta-pop3" }
 
-# Internal workspace crates — Layer 5: Infrastructure Adapters
+# Internal workspace crates - Layer 5: Infrastructure Adapters
 meghaduta-storage-maildir = { path = "infrastructure/meghaduta-storage-maildir" }
 # meghaduta-storage-sqlite = { path = "infrastructure/meghaduta-storage-sqlite" } # Planned Phase 2 (v0.2.0)
 # meghaduta-storage-postgres = { path = "infrastructure/meghaduta-storage-postgres" } # Planned Phase 3 (v0.3.0+)

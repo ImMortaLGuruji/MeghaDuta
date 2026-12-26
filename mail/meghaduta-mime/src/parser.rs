@@ -1,4 +1,4 @@
-//! Bounded, zero-copy-body RFC 2045–2049 recursive MIME parser.
+//! Bounded, zero-copy-body RFC 2045-2049 recursive MIME parser.
 
 use bytes::Bytes;
 use meghaduta_domain::Message;
@@ -15,7 +15,7 @@ pub const MAX_MIME_DEPTH: usize = 10;
 /// Maximum total MIME parts per message.
 pub const MAX_MIME_PARTS: usize = 1000;
 
-/// Streaming/bounded RFC 2045–2049 MIME parser with strict anti-DoS ceilings.
+/// Streaming/bounded RFC 2045-2049 MIME parser with strict anti-DoS ceilings.
 #[derive(Debug, Clone)]
 pub struct MimeParser {
     /// Maximum allowed line length in octets (including CRLF).

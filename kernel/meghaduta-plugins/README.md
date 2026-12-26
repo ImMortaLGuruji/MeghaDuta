@@ -1,45 +1,45 @@
 # meghaduta-plugins
 
-**Architectural layer:** Platform Kernel
-**Workspace path:** `kernel/meghaduta-plugins/`
+**Architectural layer:** Platform Kernel (Layer 4)  
+**Workspace path:** `kernel/meghaduta-plugins/`  
+**Status:** Implemented (unused in v0.1.x; dynamic loading post-v0.1.x)
 
-Compile-time SPI plugin registry for statically compiled Rust extensions.
-
----
-
-## Responsibility
-
-Compile-time SPI plugin registry for statically compiled Rust extensions.
+Compile-time SPI `PluginRegistry` for statically compiled extensions with panic isolation via `std::panic::catch_unwind`.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** `Plugin`, `PluginMetadata`, `PluginRegistry`, `PluginError`
 
-**This crate MUST NOT depend on:** `mail/*, protocols/*, infrastructure/*, apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/04_crates.md](../../docs/04_crates.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/lib.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `serde`
+- **MUST NOT depend on:** `mail/*`, `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- Plugins MUST interact exclusively through published Kernel SPIs and Mail Platform traits.
-- Plugin execution MUST NOT leak unhandled panics.
+- Duplicate plugin names are rejected.
+- Panics during `init()` are caught and returned as `PluginError::Panicked`.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-plugins
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** N/A
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

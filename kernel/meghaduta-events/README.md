@@ -1,45 +1,45 @@
 # meghaduta-events
 
-**Architectural layer:** Platform Kernel
-**Workspace path:** `kernel/meghaduta-events/`
+**Architectural layer:** Platform Kernel (Layer 4)  
+**Workspace path:** `kernel/meghaduta-events/`  
+**Status:** Implemented
 
-In-process asynchronous Domain Event bus preserving causal tracing IDs.
-
----
-
-## Responsibility
-
-In-process asynchronous Domain Event bus preserving causal tracing IDs.
+In-process asynchronous publish-subscribe `EventBus<T>` backed by `tokio::sync::broadcast`, preserving `event_id`, `trace_id`, `correlation_id`, `causation_id`, and `timestamp`.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** `DomainEvent<T>`, `EventBus<T>`, `EventSubscriber<T>`, `recv_event`, `EventError`
 
-**This crate MUST NOT depend on:** `mail/*, protocols/*, infrastructure/*, apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/adr/ADR-012_event_bus.md](../../docs/adr/ADR-012_event_bus.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/lib.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `tokio`, `uuid`, `chrono`, `async-trait`
+- **MUST NOT depend on:** `mail/*`, `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- Domain events MUST be immutable facts carrying event_id, correlation_id, causation_id, and timestamp.
-- Subscriber failures MUST NOT corrupt or abort publisher execution.
+- Events represent immutable past facts, never commands (ADR-012).
+- The event bus is strictly in-process and never drives primary mail durability.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-events
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** N/A (ADR-012)
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

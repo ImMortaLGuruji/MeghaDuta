@@ -1,45 +1,45 @@
 # meghaduta-networking
 
-**Architectural layer:** Platform Kernel
-**Workspace path:** `kernel/meghaduta-networking/`
+**Architectural layer:** Platform Kernel (Layer 4)  
+**Workspace path:** `kernel/meghaduta-networking/`  
+**Status:** Implemented
 
-TCP listener abstraction, per-IP/global connection limits, and rustls TLS negotiation.
-
----
-
-## Responsibility
-
-TCP listener abstraction, per-IP/global connection limits, and rustls TLS negotiation.
+Async TCP listener (`NetworkListener`), RAII global/per-IP `ConnectionLimiter`, and `rustls` `TlsConfig` (TLS 1.2+ only; PKCS#8, PKCS#1, and SEC1 PEM keys).
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** `NetworkListener`, `ConnectionLimiter`, `ConnectionPermit`, `TlsConfig`, `NetworkingError`
 
-**This crate MUST NOT depend on:** `mail/*, protocols/*, infrastructure/*, apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/deep_dives/06_tokio_tls_dns_and_crypto.md](../../docs/deep_dives/06_tokio_tls_dns_and_crypto.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/lib.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `tokio`, `rustls`, `tokio-rustls`, `tracing`
+- **MUST NOT depend on:** `mail/*`, `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- The networking layer MUST enforce TLS 1.2 as the minimum acceptable transport version.
-- Sockets MUST close cleanly upon Lifecycle::stop().
+- Only TLS 1.2 and TLS 1.3 are enabled via `rustls` (ADR-011).
+- `ConnectionPermit` releases global and per-IP slots automatically on drop.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-networking
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** RFC 8314 (TLS 1.2+/1.3)
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

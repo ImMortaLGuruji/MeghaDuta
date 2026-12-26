@@ -1,45 +1,45 @@
 # worker
 
-**Architectural layer:** Application
-**Workspace path:** `apps/worker/`
+**Architectural layer:** Application Binary (Layer 1)  
+**Workspace path:** `apps/worker/`  
+**Status:** Implemented
 
-Headless background queue processing and outbound delivery worker composition root.
-
----
-
-## Responsibility
-
-Headless background queue processing and outbound delivery worker composition root.
+Headless background composition root wiring `QueueService`, `SequentialExecutor` (`mime-parse` -> `metadata-persist` -> `recipient-route`), `LifecycleSupervisor`, and `DeliveryService`.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** CLI: `worker [--config <PATH>] [--batch-size <N>]`
 
-**This crate MUST NOT depend on:** `library crates must not depend on apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/deep_dives/07_rust_idioms_and_code_walkthroughs.md](../../docs/deep_dives/07_rust_idioms_and_code_walkthroughs.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/main.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `anyhow`, `async-trait`, `tokio`, `clap`, `tracing`, `meghaduta-config`, `meghaduta-lifecycle`, `meghaduta-scheduler`, `meghaduta-telemetry`, `meghaduta-domain`, `meghaduta-mime`, `meghaduta-queue`, `meghaduta-delivery`, `meghaduta-storage-maildir`, `meghaduta-dns-hickory`
+- **MUST NOT depend on:** library crates must never depend on `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- In-flight delivery attempts MUST be completed or returned to queue on shutdown.
-- Queue jobs MUST NOT be processed concurrently across threads.
+- Routes recipients against `server.local_domains`, not `server.hostname`.
+- Compiles topological waves at startup before claiming jobs.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p worker
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** RFC 5321 §5, RFC 3464
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

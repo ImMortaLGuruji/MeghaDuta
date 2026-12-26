@@ -79,12 +79,12 @@ impl DeliveryRepository for FilesystemDeliveryRepository {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let bytes = fs::read(&path).await.map_err(io_err)?;
-            let record: Delivery =
-                serde_json::from_slice(&bytes).map_err(|err| DomainError::Storage {
-                    retryable: false,
-                    message: format!("corrupt delivery json: {err}"),
-                })?;
+            let Ok(bytes) = fs::read(&path).await else {
+                continue;
+            };
+            let Ok(record) = serde_json::from_slice::<Delivery>(&bytes) else {
+                continue;
+            };
 
             let eligible = matches!(
                 record.status,
@@ -96,7 +96,7 @@ impl DeliveryRepository for FilesystemDeliveryRepository {
             }
         }
 
-        due.sort_by(|a, b| a.next_attempt_at.cmp(&b.next_attempt_at));
+        due.sort_by_key(|a| a.next_attempt_at);
         due.truncate(limit);
         Ok(due)
     }

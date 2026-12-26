@@ -1,45 +1,45 @@
 # meghaduta-scheduler
 
-**Architectural layer:** Platform Kernel
-**Workspace path:** `kernel/meghaduta-scheduler/`
+**Architectural layer:** Platform Kernel (Layer 4)  
+**Workspace path:** `kernel/meghaduta-scheduler/`  
+**Status:** Implemented (wired into `worker`)
 
-Pipeline execution engine (sequential topological executor in v0.1.0; DAG-ready).
-
----
-
-## Responsibility
-
-Pipeline execution engine (sequential topological executor in v0.1.0; DAG-ready).
+Topological wave compiler and execution engine (`SequentialExecutor` for v0.1.x; `DagScheduler` interface ready for parallel wave dispatch in v0.3.0).
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** `SchedulableTask<Ctx, Out>`, `SequentialExecutor<Ctx, Out>`, `DagScheduler<Ctx, Out>`, `SchedulerError`
 
-**This crate MUST NOT depend on:** `mail/*, protocols/*, infrastructure/*, apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/adr/ADR-006_dag_scheduler.md](../../docs/adr/ADR-006_dag_scheduler.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/lib.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `async-trait`
+- **MUST NOT depend on:** `mail/*`, `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- The executor MUST execute processors in declared dependency order.
-- Processors MUST NOT invoke one another directly.
+- Tasks execute strictly after all declared `dependencies()`.
+- Missing or cyclic dependencies fail `compile_waves()`.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-scheduler
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** N/A (ADR-006)
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

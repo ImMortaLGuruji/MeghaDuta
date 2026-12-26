@@ -10,14 +10,16 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 tokio = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }
 meghaduta-config = { workspace = true }
 meghaduta-lifecycle = { workspace = true }
-meghaduta-telemetry = { workspace = true }
 meghaduta-scheduler = { workspace = true }
+meghaduta-telemetry = { workspace = true }
 meghaduta-domain = { workspace = true }
+meghaduta-mime = { workspace = true }
 meghaduta-queue = { workspace = true }
 meghaduta-delivery = { workspace = true }
 meghaduta-storage-maildir = { workspace = true }

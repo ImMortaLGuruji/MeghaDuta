@@ -11,4 +11,3 @@ workspace = true
 [dependencies]
 thiserror = { workspace = true }
 async-trait = { workspace = true }
-meghaduta-domain = { workspace = true }

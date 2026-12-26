@@ -1,6 +1,6 @@
 //! Clustered PostgreSQL repository adapter (planned Phase 3: v0.3.0+).
 
-/// Placeholder error type for $(System.Collections.Hashtable.name).
+/// Placeholder error type for `meghaduta-storage-postgres`.
 #[derive(Debug, thiserror::Error)]
 pub enum MeghadutaStoragePostgresError {
     /// Operation not yet implemented in this scaffolded crate.

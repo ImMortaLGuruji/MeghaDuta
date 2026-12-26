@@ -1,45 +1,47 @@
 # meghaduta-security
 
-**Architectural layer:** Platform Kernel
-**Workspace path:** `kernel/meghaduta-security/`
+**Architectural layer:** Platform Kernel (Layer 4)  
+**Workspace path:** `kernel/meghaduta-security/`  
+**Status:** Implemented
 
-Platform cryptographic policies, Argon2id password hashing, and secret zeroization.
-
----
-
-## Responsibility
-
-Platform cryptographic policies, Argon2id password hashing, and secret zeroization.
+Platform security primitives: Argon2id `PasswordManager`, timing-equalized `FileAuthVerifier`, `CryptoPolicy`, `constant_time_eq`, `wipe_bytes`, and `secrecy` re-exports.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** `CryptoPolicy`, `TlsProtocolVersion`, `PasswordManager`, `AuthVerifier`, `FileAuthVerifier`, `Secret<T>`, `ProtectedString`, `constant_time_eq`, `wipe_bytes`, `SecurityError`
 
-**This crate MUST NOT depend on:** `mail/*, protocols/*, infrastructure/*, apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/deep_dives/06_tokio_tls_dns_and_crypto.md](../../docs/deep_dives/06_tokio_tls_dns_and_crypto.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/lib.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `argon2`, `secrecy`, `zeroize`, `async-trait`
+- **MUST NOT depend on:** `mail/*`, `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- Cryptographic secrets MUST be wrapped in secrecy::SecretBox/SecretString and zeroized on drop.
-- Weak ciphers (RC4, 3DES, MD5) MUST NOT be permitted.
+- Secrets use `SecretString`/`SecretBox<T>` and are redacted from debug output.
+- Weak ciphers (`RC4`, `3DES`, `DES`, `MD5`, `NULL`, `EXPORT`) are rejected.
+- `FileAuthVerifier::verify` executes a dummy Argon2id check for unknown users to equalize timing.
+- `upsert_user_file` writes atomically via temp file + `sync_all` + `rename`.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-security
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** RFC 9106 (Argon2id), RFC 8314
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

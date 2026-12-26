@@ -116,8 +116,8 @@ pub struct HickoryDnsResolver {
 }
 
 impl HickoryDnsResolver {
-    /// Creates a new [`HickoryDnsResolver`] using system/default DNS configuration
-    /// with [`DEFAULT_DNS_TIMEOUT`].
+    /// Creates a new [`HickoryDnsResolver`] using `ResolverConfig::default()`
+    /// with [`DEFAULT_DNS_TIMEOUT`] and DNSSEC validation enabled.
     #[must_use]
     pub fn new() -> Self {
         let mut opts = ResolverOpts::default();
@@ -146,13 +146,27 @@ impl Default for HickoryDnsResolver {
 #[async_trait]
 impl DnsResolver for HickoryDnsResolver {
     async fn lookup_mx(&self, domain: &Hostname) -> Result<Vec<MxRecord>, DomainError> {
-        let lookup = timeout(self.query_timeout, self.resolver.mx_lookup(domain.as_str()))
+        let lookup = match timeout(self.query_timeout, self.resolver.mx_lookup(domain.as_str()))
             .await
             .map_err(|_| DnsError::Timeout(self.query_timeout))?
-            .map_err(|err| DomainError::Dns {
-                retryable: true,
-                message: format!("MX lookup failed for {domain}: {err}"),
-            })?;
+        {
+            Ok(res) => res,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    hickory_resolver::error::ResolveErrorKind::NoRecordsFound { .. }
+                ) =>
+            {
+                // RFC 5321 §5.1: empty MX result signals implicit fallback to A/AAAA.
+                return Ok(Vec::new());
+            }
+            Err(err) => {
+                return Err(DomainError::Dns {
+                    retryable: true,
+                    message: format!("MX lookup failed for {domain}: {err}"),
+                });
+            }
+        };
 
         let mut records = Vec::new();
         for mx in lookup.iter() {
@@ -169,16 +183,30 @@ impl DnsResolver for HickoryDnsResolver {
     }
 
     async fn lookup_txt(&self, domain: &Hostname) -> Result<Vec<String>, DomainError> {
-        let lookup = timeout(
+        let lookup = match timeout(
             self.query_timeout,
             self.resolver.txt_lookup(domain.as_str()),
         )
         .await
         .map_err(|_| DnsError::Timeout(self.query_timeout))?
-        .map_err(|err| DomainError::Dns {
-            retryable: true,
-            message: format!("TXT lookup failed for {domain}: {err}"),
-        })?;
+        {
+            Ok(res) => res,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    hickory_resolver::error::ResolveErrorKind::NoRecordsFound { .. }
+                ) =>
+            {
+                // Absence of TXT record yields empty set (AuthVerdict::None), not TempError.
+                return Ok(Vec::new());
+            }
+            Err(err) => {
+                return Err(DomainError::Dns {
+                    retryable: true,
+                    message: format!("TXT lookup failed for {domain}: {err}"),
+                });
+            }
+        };
 
         let mut out = Vec::new();
         for txt in lookup.iter() {
@@ -193,13 +221,26 @@ impl DnsResolver for HickoryDnsResolver {
     }
 
     async fn lookup_ips(&self, host: &Hostname) -> Result<Vec<IpAddr>, DomainError> {
-        let lookup = timeout(self.query_timeout, self.resolver.lookup_ip(host.as_str()))
+        let lookup = match timeout(self.query_timeout, self.resolver.lookup_ip(host.as_str()))
             .await
             .map_err(|_| DnsError::Timeout(self.query_timeout))?
-            .map_err(|err| DomainError::Dns {
-                retryable: true,
-                message: format!("A/AAAA lookup failed for {host}: {err}"),
-            })?;
+        {
+            Ok(res) => res,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    hickory_resolver::error::ResolveErrorKind::NoRecordsFound { .. }
+                ) =>
+            {
+                return Ok(Vec::new());
+            }
+            Err(err) => {
+                return Err(DomainError::Dns {
+                    retryable: true,
+                    message: format!("A/AAAA lookup failed for {host}: {err}"),
+                });
+            }
+        };
 
         Ok(lookup.iter().collect())
     }

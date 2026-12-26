@@ -121,12 +121,14 @@ pub fn decode_quoted_printable(input: &[u8]) -> Result<Bytes, MimeError> {
     Ok(out.freeze())
 }
 
-const fn hex_nibble(b: u8) -> Result<u8, MimeError> {
+fn hex_nibble(b: u8) -> Result<u8, MimeError> {
     match b {
         b'0'..=b'9' => Ok(b - b'0'),
         b'A'..=b'F' => Ok(b - b'A' + 10),
         b'a'..=b'f' => Ok(b - b'a' + 10),
-        _ => Err(MimeError::DecodeError(String::new())),
+        _ => Err(MimeError::DecodeError(format!(
+            "invalid hex digit 0x{b:02x} in quoted-printable escape"
+        ))),
     }
 }
 

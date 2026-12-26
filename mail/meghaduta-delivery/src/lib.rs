@@ -92,6 +92,7 @@ impl DeliveryService {
             }
         };
 
+        let mut last_transient: Option<String> = None;
         for target in targets {
             record.destination_mx = Some(target.mx_host);
             for addr in target.addrs {
@@ -116,16 +117,12 @@ impl DeliveryService {
                         return Ok(());
                     }
                     Ok(RelayOutcome::TransientFailure { smtp_response }) => {
-                        self.mark_transient_failure(
-                            record,
-                            &mail.envelope.reverse_path,
-                            smtp_response,
-                        )
-                        .await?;
-                        return Ok(());
+                        tracing::debug!(addr = %addr, response = %smtp_response, "transient 4xx; trying next MX address");
+                        last_transient = Some(smtp_response);
                     }
                     Err(err) => {
                         tracing::debug!(addr = %addr, error = %err, "relay attempt failed; trying next address");
+                        last_transient = Some(err.to_string());
                     }
                 }
             }
@@ -134,7 +131,7 @@ impl DeliveryService {
         self.mark_transient_failure(
             record,
             &mail.envelope.reverse_path,
-            "all MX targets unreachable".to_string(),
+            last_transient.unwrap_or_else(|| "all MX targets unreachable".to_string()),
         )
         .await?;
         Ok(())
@@ -174,6 +171,9 @@ impl DeliveryService {
         if let ReversePath::Address(sender) = reverse_path {
             let bounce = self.dsn.build_dsn(sender, record, &reason)?;
             self.mail_repo.store(&bounce).await?;
+            // Schedule the generated DSN bounce for outbound/local delivery (with null reverse-path).
+            let bounce_delivery = Delivery::new(bounce.id, sender.clone(), record.retry_schedule);
+            self.delivery_repo.save(&bounce_delivery).await?;
         }
         Ok(())
     }
@@ -223,6 +223,16 @@ mod tests {
         assert!(!is_routable_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
         assert!(!is_routable_ip(IpAddr::V6(Ipv6Addr::new(
             0xfe80, 0, 0, 0, 1, 0, 0, 1
+        ))));
+        // IPv4-mapped IPv6 SSRF bypass protection
+        assert!(!is_routable_ip(IpAddr::V6(Ipv6Addr::new(
+            0, 0, 0, 0, 0, 0xffff, 0x7f00, 0x0001
+        ))));
+        assert!(!is_routable_ip(IpAddr::V6(Ipv6Addr::new(
+            0, 0, 0, 0, 0, 0xffff, 0x0a00, 0x0001
+        ))));
+        assert!(!is_routable_ip(IpAddr::V6(Ipv6Addr::new(
+            0, 0, 0, 0, 0, 0xffff, 0xa9fe, 0xa9fe
         ))));
         assert!(is_routable_ip(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))));
     }

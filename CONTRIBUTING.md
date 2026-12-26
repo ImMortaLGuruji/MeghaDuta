@@ -36,9 +36,9 @@ Before opening a pull request, ensure that:
 
 - [ ] All library errors derive from `thiserror` and are strongly typed.
 - [ ] No `unwrap()` or `expect()` calls exist in library crates (`mail/`, `kernel/`, `protocols/`, `infrastructure/`).
-- [ ] Unsafe code is forbidden unless strictly isolated and accompanied by an explicit `// SAFETY:` justification.
+- [ ] Unsafe code is forbidden workspace-wide (`unsafe_code = "forbid"` in `Cargo.toml`).
 - [ ] Memory allocations for message bodies use reference-counted buffers (`bytes::Bytes`).
-- [ ] Passwords and cryptographic keys are wrapped in `secrecy::Secret<T>` and zeroed upon drop via `zeroize`.
+- [ ] Passwords and cryptographic keys are wrapped in `secrecy::SecretString` / `secrecy::SecretBox<T>` (re-exported as `meghaduta_security::Secret<T>`) and zeroed upon drop via `zeroize`.
 - [ ] All public structs, enums, traits, functions, and modules include complete rustdoc comments.
 
 ---
@@ -49,7 +49,7 @@ All pull requests must pass the 5 automated CI verification gates:
 
 ```bash
 # 1. Format check
-cargo fmt --workspace --check
+cargo fmt --all -- --check
 
 # 2. Strict linter audit
 cargo clippy --workspace --all-targets -- -D warnings

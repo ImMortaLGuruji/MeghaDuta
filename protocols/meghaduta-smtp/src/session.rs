@@ -41,6 +41,11 @@ pub enum SmtpListenerMode {
 pub trait IngressNotifier: Send + Sync {
     /// Enqueues or notifies downstream processors of a newly accepted [`MailId`].
     async fn on_mail_accepted(&self, mail_id: MailId) -> Result<(), SmtpError>;
+
+    /// Enqueues a quarantined [`MailId`] (e.g., DMARC `p=quarantine`) with `reason`.
+    async fn on_mail_quarantined(&self, mail_id: MailId, _reason: &str) -> Result<(), SmtpError> {
+        self.on_mail_accepted(mail_id).await
+    }
 }
 
 /// No-op [`IngressNotifier`] useful for standalone tests.
@@ -59,16 +64,18 @@ impl IngressNotifier for NoopIngressNotifier {
 pub struct SmtpConfig {
     /// Local server hostname announced in `220` greeting and `250` `EHLO` response.
     pub hostname: String,
+    /// Domains accepted for local delivery on Port 25 (prevents open relay).
+    pub local_domains: Vec<String>,
     /// Maximum accepted message `SIZE` in octets.
     pub max_message_bytes: usize,
     /// Maximum recipients (`RCPT TO`) per transaction.
     pub max_recipients: usize,
     /// Inactivity timeout per read operation.
     pub inactivity_timeout: Duration,
-    /// Listener mode (Relay vs Submission).
-    pub mode: SmtpListenerMode,
     /// Optional TLS configuration for `STARTTLS` or implicit TLS.
     pub tls: Option<TlsConfig>,
+    /// Listener mode (Relay vs Submission).
+    pub mode: SmtpListenerMode,
     /// Platform cryptographic policy (enforcing TLS before SASL AUTH).
     pub crypto_policy: CryptoPolicy,
 }
@@ -290,12 +297,33 @@ impl SmtpSession {
                     if let (Some(auth_user), ReversePath::Address(sender)) =
                         (&self.authenticated_user, &rev)
                     {
-                        if !sender_authorized(auth_user, sender.local_part(), &sender.to_string()) {
+                        if !sender_authorized(
+                            auth_user,
+                            sender.local_part(),
+                            sender.domain(),
+                            &sender.to_string(),
+                            &self.config.local_domains,
+                        ) {
                             write_line(
                                 stream,
                                 "553 5.7.1 Sender address rejected: not owned by authenticated user",
                             )
                             .await?;
+                            continue;
+                        }
+                    } else if self.requires_auth() && matches!(rev, ReversePath::Null) {
+                        write_line(
+                            stream,
+                            "553 5.7.1 Null reverse-path is not permitted on submission ports",
+                        )
+                        .await?;
+                        continue;
+                    }
+                    // Reject declared SIZE parameter exceeding max_message_bytes (RFC 1870).
+                    if let Some(declared_size) = parse_declared_size(&line) {
+                        if declared_size > self.config.max_message_bytes {
+                            write_line(stream, "552 5.3.4 Declared message size exceeds maximum")
+                                .await?;
                             continue;
                         }
                     }
@@ -313,6 +341,14 @@ impl SmtpSession {
                         write_line(stream, "452 4.5.3 Too many recipients").await?;
                         continue;
                     }
+                    // Anti-open-relay invariant: unauthenticated Port 25 relay ONLY accepts local domains.
+                    if !self.requires_auth()
+                        && self.authenticated_user.is_none()
+                        && !self.is_local_domain(fwd.address().domain())
+                    {
+                        write_line(stream, "550 5.7.1 Relaying denied").await?;
+                        continue;
+                    }
                     self.forward_paths.push(fwd);
                     self.phase = SessionPhase::HaveRcpt;
                     write_line(stream, "250 2.1.5 Recipient OK").await?;
@@ -325,8 +361,13 @@ impl SmtpSession {
                     write_line(stream, "354 End data with <CR><LF>.<CR><LF>").await?;
 
                     codec.enter_data_mode();
+                    let data_deadline = tokio::time::Instant::now() + Duration::from_secs(300);
                     let mut body_buf = BytesMut::new();
                     loop {
+                        if tokio::time::Instant::now() >= data_deadline {
+                            write_line(stream, "421 4.4.2 DATA session duration exceeded").await?;
+                            return Ok(false);
+                        }
                         let Some(data_frame) = read_next_frame(
                             stream,
                             &mut codec,
@@ -467,11 +508,17 @@ impl SmtpSession {
 
         match verifier.verify(&username, &password, self.is_tls).await {
             Ok(()) => {
+                self.consecutive_errors = 0;
                 self.authenticated_user = Some(username);
                 write_line(stream, "235 2.7.0 Authentication successful").await?;
             }
             Err(_) => {
-                write_line(stream, "535 5.7.8 Authentication credentials invalid").await?;
+                let should_close = self
+                    .record_error(stream, "535 5.7.8 Authentication credentials invalid")
+                    .await?;
+                if should_close {
+                    return Err(SmtpError::Security(SecurityError::AuthenticationFailed));
+                }
             }
         }
         Ok(())
@@ -494,6 +541,38 @@ impl SmtpSession {
             Err(err) => return format!("554 5.5.0 {err}"),
         };
 
+        // In-band duplicate From: header defense against spoofing/smuggling.
+        if count_from_headers(&raw_bytes) > 1 {
+            return "550 5.7.1 Duplicate From: header is prohibited".to_string();
+        }
+
+        // On submission ports, verify the RFC 5322 From: header belongs to the authenticated user.
+        if let Some(auth_user) = &self.authenticated_user {
+            if self.requires_auth() {
+                if let Some(from_hdr) =
+                    meghaduta_domain::auth_processors::extract_header(&raw_bytes, "From")
+                {
+                    let addr_token = if let Some((_, after)) = from_hdr.split_once('<') {
+                        after.split('>').next().unwrap_or("")
+                    } else {
+                        from_hdr.trim()
+                    };
+                    if let Ok(from_addr) = meghaduta_domain::EmailAddress::parse(addr_token) {
+                        if !sender_authorized(
+                            auth_user,
+                            from_addr.local_part(),
+                            from_addr.domain(),
+                            &from_addr.to_string(),
+                            &self.config.local_domains,
+                        ) {
+                            return "550 5.7.1 From: header address not owned by authenticated user"
+                                .to_string();
+                        }
+                    }
+                }
+            }
+        }
+
         let mail = Arc::new(Mail::new(envelope, Message::from_bytes(raw_bytes)));
         let ctx = ProcessingContext {
             trace_id: Uuid::now_v7(),
@@ -502,6 +581,7 @@ impl SmtpSession {
         };
 
         // Phase 1a: In-band synchronous policy processors (e.g. SPF/DKIM/DMARC).
+        let mut quarantine_reason: Option<String> = None;
         for proc_item in &self.inband_processors {
             match proc_item.execute(Arc::clone(&mail), &ctx).await {
                 Ok((ProcessorOutcome::Continue | ProcessorOutcome::Skip { .. }, _)) => {}
@@ -518,7 +598,11 @@ impl SmtpSession {
                 Ok((ProcessorOutcome::Retry { reason, .. }, _)) => {
                     return format!("451 4.7.1 Temporary policy deferral: {reason}");
                 }
-                Ok((ProcessorOutcome::Quarantine { .. } | ProcessorOutcome::Stop { .. }, _)) => {
+                Ok((ProcessorOutcome::Quarantine { reason }, _)) => {
+                    tracing::warn!(mail_id = %mail.id, reason = %reason, "in-band policy quarantine");
+                    quarantine_reason = Some(reason);
+                }
+                Ok((ProcessorOutcome::Stop { .. }, _)) => {
                     break;
                 }
                 Err(err) => {
@@ -534,9 +618,16 @@ impl SmtpSession {
             return "451 4.3.0 Temporary storage failure".to_string();
         }
 
-        // Phase 2: Asynchronous hand-off notification.
-        if let Err(err) = self.notifier.on_mail_accepted(mail.id).await {
-            tracing::warn!(mail_id = %mail.id, error = %err, "phase 2 ingress notifier warning");
+        // Phase 2: Durable queue enqueue MUST succeed before returning 250 OK (ADR-004).
+        let enqueue_res = match &quarantine_reason {
+            Some(reason) => self.notifier.on_mail_quarantined(mail.id, reason).await,
+            None => self.notifier.on_mail_accepted(mail.id).await,
+        };
+        if let Err(err) = enqueue_res {
+            tracing::error!(mail_id = %mail.id, error = %err, "phase 2 queue enqueue failed; refusing 250 OK");
+            // Best-effort cleanup of orphaned payload; reconciliation sweep handles crashes.
+            let _ = self.mail_repo.delete(&mail.id).await;
+            return "451 4.3.0 Temporary queue failure".to_string();
         }
 
         format!("250 2.0.0 OK: queued as {}", mail.id)
@@ -563,6 +654,14 @@ impl SmtpSession {
     fn reset_transaction(&mut self) {
         self.reverse_path = None;
         self.forward_paths.clear();
+    }
+
+    fn is_local_domain(&self, domain: &str) -> bool {
+        self.config
+            .local_domains
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(domain))
+            || domain.eq_ignore_ascii_case(&self.config.hostname)
     }
 
     const fn requires_auth(&self) -> bool {
@@ -618,8 +717,47 @@ async fn write_line<S: AsyncWrite + Unpin>(stream: &mut S, line: &str) -> Result
     Ok(())
 }
 
-fn sender_authorized(auth_user: &str, local_part: &str, full_addr: &str) -> bool {
-    auth_user.eq_ignore_ascii_case(full_addr) || auth_user.eq_ignore_ascii_case(local_part)
+fn sender_authorized(
+    auth_user: &str,
+    local_part: &str,
+    domain: &str,
+    full_addr: &str,
+    local_domains: &[String],
+) -> bool {
+    if auth_user.eq_ignore_ascii_case(full_addr) {
+        return true;
+    }
+    auth_user.eq_ignore_ascii_case(local_part)
+        && local_domains.iter().any(|d| d.eq_ignore_ascii_case(domain))
+}
+
+fn parse_declared_size(line: &str) -> Option<usize> {
+    for tok in line.split_whitespace() {
+        if let Some((k, v)) = tok.split_once('=') {
+            if k.eq_ignore_ascii_case("SIZE") {
+                return v.parse::<usize>().ok();
+            }
+        }
+    }
+    None
+}
+
+fn count_from_headers(raw: &[u8]) -> usize {
+    let split_pos = raw.windows(4).position(|w| w == b"\r\n\r\n");
+    let header_bytes = split_pos.map_or(raw, |pos| &raw[..pos]);
+    let header_text = String::from_utf8_lossy(header_bytes);
+    let mut count = 0usize;
+    for line in header_text.split("\r\n") {
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        if let Some((k, _)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("From") {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 fn decode_sasl_plain(b64: &str) -> Option<(String, SecretString)> {

@@ -38,6 +38,8 @@ pub enum MailEventPayload {
     },
     /// A message reference was stored in a user mailbox folder.
     MailStored {
+        /// Recipient mailbox owner.
+        user: String,
         /// Canonical message identifier.
         mail_id: MailId,
         /// Destination folder.

@@ -1,6 +1,6 @@
 //! Rebuildable derived full-text search projection worker (post-v0.1.0 Tantivy target).
 
-/// Placeholder error type for $(System.Collections.Hashtable.name).
+/// Placeholder error type for `meghaduta-search`.
 #[derive(Debug, thiserror::Error)]
 pub enum MeghadutaSearchError {
     /// Operation not yet implemented in this scaffolded crate.

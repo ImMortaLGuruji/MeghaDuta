@@ -1,45 +1,44 @@
 # imapd
 
-**Architectural layer:** Application
-**Workspace path:** `apps/imapd/`
+**Architectural layer:** Application Binary (Layer 1)  
+**Workspace path:** `apps/imapd/`  
+**Status:** Implemented
 
-Standalone IMAP4rev2 access daemon composition root.
-
----
-
-## Responsibility
-
-Standalone IMAP4rev2 access daemon composition root.
+Composition root for the standalone IMAP4rev2 + `IDLE` daemon (default Port 993).
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** CLI: `imapd [--config <PATH>] [--port <PORT>]`
 
-**This crate MUST NOT depend on:** `library crates must not depend on apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/00_start_here/quickstart.md](../../docs/00_start_here/quickstart.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/main.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `anyhow`, `async-trait`, `tokio`, `clap`, `tracing`, `secrecy`, `meghaduta-config`, `meghaduta-events`, `meghaduta-telemetry`, `meghaduta-networking`, `meghaduta-security`, `meghaduta-domain`, `meghaduta-imap`, `meghaduta-storage-maildir`
+- **MUST NOT depend on:** library crates must never depend on `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- MUST enforce TLS before permitting user authentication.
-- MUST cleanly deregister IDLE listeners on shutdown.
+- Warns loudly if TLS certificates are absent; defaults to `DenyAllAuthVerifier` when `users_path` is unset.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p imapd
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** RFC 9051, RFC 2177, RFC 8314
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

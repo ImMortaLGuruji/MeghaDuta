@@ -1,45 +1,46 @@
 # meghaduta-lifecycle
 
-**Architectural layer:** Platform Kernel
-**Workspace path:** `kernel/meghaduta-lifecycle/`
+**Architectural layer:** Platform Kernel (Layer 4)  
+**Workspace path:** `kernel/meghaduta-lifecycle/`  
+**Status:** Implemented (wired into `worker`)
 
-Supervised 10-state lifecycle FSM and dependency-wave startup/shutdown supervisor.
-
----
-
-## Responsibility
-
-Supervised 10-state lifecycle FSM and dependency-wave startup/shutdown supervisor.
+Supervised 10-state lifecycle FSM (`ServiceState`), `ManagedService` trait, and dependency-wave startup/shutdown `LifecycleSupervisor` with bounded 30s `DrainTimeout`.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** `ManagedService`, `LifecycleSupervisor`, `ServiceState`, `DrainTimeout`, `LifecycleError`
 
-**This crate MUST NOT depend on:** `mail/*, protocols/*, infrastructure/*, apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/04_crates.md](../../docs/04_crates.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/lib.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `tokio`, `async-trait`
+- **MUST NOT depend on:** `mail/*`, `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- Managed services MUST transition through lifecycle states sequentially.
-- Reverse-wave shutdown MUST enforce a bounded 30-second drain timeout.
+- Services transition sequentially through `ServiceState`; skipping states returns `LifecycleError::InvalidTransition`.
+- Cyclic or missing service dependencies are rejected by `compute_waves()`.
+- Reverse-wave shutdown enforces `DrainTimeout` (default 30s).
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-lifecycle
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** N/A (runtime primitive)
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

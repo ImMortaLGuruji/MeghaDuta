@@ -1,45 +1,45 @@
 # meghaduta-mime
 
-**Architectural layer:** Mail Platform
-**Workspace path:** `mail/meghaduta-mime/`
+**Architectural layer:** Mail Platform (Layer 3)  
+**Workspace path:** `mail/meghaduta-mime/`  
+**Status:** Implemented (bounded zero-copy slicing over `Bytes`)
 
-Streaming, zero-copy RFC 2045-2049 MIME parser with strict anti-DoS bounds.
-
----
-
-## Responsibility
-
-Streaming, zero-copy RFC 2045-2049 MIME parser with strict anti-DoS bounds.
+Bounded RFC 2045-2049 recursive MIME parser with Base64, Quoted-Printable, and RFC 2047 encoded-word decoders.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** `MimeParser`, `MimeTree`, `MimePart`, `PartBody`, `ContentType`, `TransferEncoding`, `Header`, `decode_base64`, `decode_quoted_printable`, `decode_rfc2047_words`, `MimeError`
 
-**This crate MUST NOT depend on:** `protocols/*, infrastructure/*, apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/deep_dives/02_mime_and_encodings_deep_dive.md](../../docs/deep_dives/02_mime_and_encodings_deep_dive.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/lib.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `bytes`, `memchr`, `meghaduta-domain`
+- **MUST NOT depend on:** `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- MIME recursion depth MUST NOT exceed 10 levels.
-- Total MIME parts per message MUST NOT exceed 1,000 parts.
+- Line length <= 1,000 octets, header block <= 64 KB, depth <= 10, total parts <= 1,000.
+- Rejects `NUL`, bare `<CR>`/`<LF>`, and duplicate top-level `From:` headers.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-mime
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** RFC 2045-2049, RFC 2047
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

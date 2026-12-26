@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Quality Gates (fmt, clippy, test, doc)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Gate 1 - Format check
+        run: cargo fmt --all -- --check
+
+      - name: Gate 2 - Clippy lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Gate 3 - Test suite
+        run: RUSTFLAGS="-D warnings" cargo test --workspace
+
+      - name: Gate 4 - Documentation completeness
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+
+  audit:
+    name: Security & License Audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check

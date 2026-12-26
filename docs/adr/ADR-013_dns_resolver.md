@@ -22,7 +22,7 @@ In an asynchronous runtime (Tokio), DNS resolution presents two critical technic
 
 ## Decision
 
-**Adopt `hickory-dns` (formerly `trust-dns`) as the standard asynchronous DNS resolver engine, implementing the `DnsResolver` domain port trait (defined in `meghaduta-domain`) within the Layer 5 adapter `meghaduta-dns-hickory`.**
+**Adopt `hickory-resolver` (formerly `trust-dns-resolver`) as the standard asynchronous DNS resolver engine, implementing the `DnsResolver` domain port trait (defined in `meghaduta-domain`) within the Layer 5 adapter `meghaduta-dns-hickory`.**
 
 ---
 
@@ -30,7 +30,7 @@ In an asynchronous runtime (Tokio), DNS resolution presents two critical technic
 
 | DNS Resolver                      | Evaluation                                                                                                                                                          | Decision     |
 | :-------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :----------- |
-| **`hickory-dns`**                 | Native Tokio asynchronous resolver; full support for MX, TXT, A, AAAA, PTR, and SRV records; support for DNSSEC validation; pure Rust with zero C-FFI dependencies. | **Accepted** |
+| **`hickory-resolver`**            | Native Tokio asynchronous resolver; full support for MX, TXT, A, AAAA, PTR, and SRV records; support for DNSSEC validation; pure Rust with zero C-FFI dependencies. | **Accepted** |
 | **Standard Library (`std::net`)** | Synchronous blocking calls; lacks support for MX and TXT records required for email routing and cryptographic authentication.                                       | Rejected     |
 | **`c-ares` (via Rust bindings)**  | Asynchronous, but requires compiling and linking a legacy C library; complicates cross-compilation and introduces C FFI risks.                                      | Rejected     |
 | **Custom Raw UDP/TCP Client**     | Writing a bespoke DNS parser distracts from the project's primary email focus and increases the risk of subtle DNS parsing vulnerabilities.                         | Rejected     |
@@ -43,12 +43,13 @@ In an asynchronous runtime (Tokio), DNS resolution presents two critical technic
 
 - **Non-Blocking In-Band Validation:** Inbound SPF, DKIM, and DMARC checks execute concurrently without blocking Tokio worker threads.
 - **Port/Adapter Decoupling:** Domain logic and SMTP/delivery engines interact strictly with the `DnsResolver` trait defined in `meghaduta-domain`, enabling deterministic unit testing via mock resolvers (`MockDnsResolver`) without depending on Layer 5.
-- **DNSSEC Readiness:** `hickory-dns` supports DNSSEC cryptographic validation, providing a path forward for DANE (RFC 7672) verification in future roadmap phases.
+- **DNSSEC Readiness:** `hickory-resolver` supports DNSSEC cryptographic validation, providing a path forward for DANE (RFC 7672) verification in future roadmap phases.
 
 ### Constraints
 
 - External DNS timeouts must be strictly bounded (e.g., 5 seconds) to prevent slow upstream nameservers from stalling inbound SMTP transactions.
 - Inbound DNS responses must be cached with respect to TTL to minimize redundant upstream network round-trips.
+- **v0.1.0 Implementation Note:** `meghaduta-dns-hickory::HickoryDnsResolver` implements `DnsResolver` with a 5-second `tokio::time::timeout` and DNSSEC validation enabled (`opts.validate = true`). `SpfProcessor` enforces the RFC 7208 10-lookup budget (`MAX_SPF_LOOKUPS = 10`) and `ip4:`/`all` evaluation; full recursive `include:`/`a`/`mx` expansion and full RSA-SHA256 DKIM body-hash cryptographic verification are targeted for **v0.1.x / v0.2.0**.
 
 ### Cross-References
 

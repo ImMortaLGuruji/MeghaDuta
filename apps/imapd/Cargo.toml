@@ -10,11 +10,13 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 tokio = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }
+secrecy = { workspace = true }
 meghaduta-config = { workspace = true }
-meghaduta-lifecycle = { workspace = true }
+meghaduta-events = { workspace = true }
 meghaduta-telemetry = { workspace = true }
 meghaduta-networking = { workspace = true }
 meghaduta-security = { workspace = true }

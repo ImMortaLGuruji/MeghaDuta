@@ -7,6 +7,7 @@
 //! - **Inward-depending repository ports** ([`MailRepository`], [`MailboxRepository`],
 //!   [`MetadataRepository`], [`DeliveryRepository`], [`DnsResolver`]).
 
+pub mod auth_processors;
 pub mod delivery;
 pub mod error;
 pub mod events;
@@ -18,6 +19,7 @@ pub mod ports;
 pub mod processor;
 pub mod value_objects;
 
+pub use auth_processors::{DkimProcessor, DmarcProcessor, SpfProcessor};
 pub use delivery::{Delivery, DeliveryStatus, RetryPolicy};
 pub use error::DomainError;
 pub use events::{DomainEvent, MailEventPayload};

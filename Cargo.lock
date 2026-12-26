@@ -531,15 +531,17 @@ name = "imapd"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "clap",
  "meghaduta-config",
  "meghaduta-domain",
+ "meghaduta-events",
  "meghaduta-imap",
- "meghaduta-lifecycle",
  "meghaduta-networking",
  "meghaduta-security",
  "meghaduta-storage-maildir",
  "meghaduta-telemetry",
+ "secrecy",
  "tokio",
  "tracing",
 ]
@@ -642,11 +644,10 @@ dependencies = [
  "clap",
  "meghaduta-config",
  "meghaduta-domain",
- "meghaduta-search",
+ "meghaduta-security",
  "meghaduta-storage-maildir",
- "meghaduta-telemetry",
+ "secrecy",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -672,6 +673,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -696,6 +698,7 @@ dependencies = [
  "meghaduta-events",
  "serde",
  "thiserror 2.0.21",
+ "tokio",
  "uuid",
 ]
 
@@ -762,7 +765,6 @@ dependencies = [
 name = "meghaduta-networking"
 version = "0.1.0"
 dependencies = [
- "meghaduta-lifecycle",
  "rustls",
  "thiserror 2.0.21",
  "tokio",
@@ -782,12 +784,14 @@ dependencies = [
 name = "meghaduta-pop3"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "bytes",
+ "chrono",
  "meghaduta-domain",
- "meghaduta-lifecycle",
  "meghaduta-mailbox",
  "meghaduta-networking",
  "meghaduta-security",
+ "secrecy",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -820,7 +824,6 @@ name = "meghaduta-search"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "meghaduta-domain",
  "meghaduta-events",
  "thiserror 2.0.21",
 ]
@@ -883,7 +886,6 @@ name = "meghaduta-storage-postgres"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "meghaduta-domain",
  "thiserror 2.0.21",
 ]
 
@@ -892,7 +894,6 @@ name = "meghaduta-storage-sqlite"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "meghaduta-domain",
  "thiserror 2.0.21",
 ]
 
@@ -997,15 +998,16 @@ name = "pop3d"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "clap",
  "meghaduta-config",
  "meghaduta-domain",
- "meghaduta-lifecycle",
  "meghaduta-networking",
  "meghaduta-pop3",
  "meghaduta-security",
  "meghaduta-storage-maildir",
  "meghaduta-telemetry",
+ "secrecy",
  "tokio",
  "tracing",
 ]
@@ -1272,18 +1274,26 @@ name = "smtpd"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "bytes",
  "clap",
  "meghaduta-config",
  "meghaduta-dns-hickory",
  "meghaduta-domain",
- "meghaduta-lifecycle",
+ "meghaduta-events",
+ "meghaduta-imap",
+ "meghaduta-mime",
  "meghaduta-networking",
+ "meghaduta-pop3",
+ "meghaduta-queue",
  "meghaduta-security",
  "meghaduta-smtp",
  "meghaduta-storage-maildir",
  "meghaduta-telemetry",
+ "secrecy",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1833,12 +1843,14 @@ name = "worker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "clap",
  "meghaduta-config",
  "meghaduta-delivery",
  "meghaduta-dns-hickory",
  "meghaduta-domain",
  "meghaduta-lifecycle",
+ "meghaduta-mime",
  "meghaduta-queue",
  "meghaduta-scheduler",
  "meghaduta-storage-maildir",

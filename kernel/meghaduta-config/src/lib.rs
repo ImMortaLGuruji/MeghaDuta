@@ -108,6 +108,8 @@ impl Default for ServerConfig {
 pub struct ServerSection {
     /// Fully qualified domain name announced in SMTP banners.
     pub hostname: String,
+    /// Domains served locally for inbound delivery (prevents Port 25 open relay).
+    pub local_domains: Vec<String>,
     /// Maximum accepted message size in octets.
     pub max_message_size_bytes: usize,
     /// Inactivity timeout in seconds before aborting idle connections.
@@ -122,6 +124,7 @@ impl Default for ServerSection {
     fn default() -> Self {
         Self {
             hostname: "localhost".to_string(),
+            local_domains: vec!["localhost".to_string()],
             max_message_size_bytes: DEFAULT_MAX_MESSAGE_SIZE_BYTES,
             inactivity_timeout_secs: DEFAULT_INACTIVITY_TIMEOUT_SECS,
             max_connections: 1024,
@@ -255,6 +258,8 @@ pub struct SecuritySection {
     pub admin_token: Option<SecretString>,
     /// Require TLS before permitting SASL authentication (RFC 8314).
     pub require_tls_for_auth: Option<bool>,
+    /// Optional path to Argon2id user credentials file (`username:phc_hash` per line).
+    pub users_path: Option<PathBuf>,
 }
 
 /// Trait implemented by subsystems supporting safe runtime configuration hot-reload.
@@ -361,8 +366,23 @@ fn apply_env_overrides(cfg: &mut ServerConfig) -> Result<(), ConfigError> {
     if let Ok(hostname) = std::env::var("MEGHADUTA__SERVER__HOSTNAME") {
         cfg.server.hostname = hostname;
     }
+    if let Ok(domains) = std::env::var("MEGHADUTA__SERVER__LOCAL_DOMAINS") {
+        cfg.server.local_domains = domains
+            .split(',')
+            .map(|d| d.trim().to_ascii_lowercase())
+            .filter(|d| !d.is_empty())
+            .collect();
+    }
     if let Ok(level) = std::env::var("MEGHADUTA__TELEMETRY__LEVEL") {
         cfg.telemetry.level = level;
+    }
+    if let Ok(json_flag) = std::env::var("MEGHADUTA__TELEMETRY__JSON") {
+        cfg.telemetry.json = json_flag
+            .parse::<bool>()
+            .map_err(|err| ConfigError::Validation {
+                field: "telemetry.json",
+                reason: format!("invalid boolean in MEGHADUTA__TELEMETRY__JSON: {err}"),
+            })?;
     }
     if let Ok(max_size) = std::env::var("MEGHADUTA__SERVER__MAX_MESSAGE_SIZE_BYTES") {
         cfg.server.max_message_size_bytes =
@@ -374,6 +394,47 @@ fn apply_env_overrides(cfg: &mut ServerConfig) -> Result<(), ConfigError> {
                         "invalid integer in MEGHADUTA__SERVER__MAX_MESSAGE_SIZE_BYTES: {err}"
                     ),
                 })?;
+    }
+    if let Ok(relay) = std::env::var("MEGHADUTA__SMTP__RELAY_LISTEN") {
+        cfg.smtp.relay_listen = relay;
+    }
+    if let Ok(sub) = std::env::var("MEGHADUTA__SMTP__SUBMISSION_LISTEN") {
+        cfg.smtp.submission_listen = sub;
+    }
+    if let Ok(subs) = std::env::var("MEGHADUTA__SMTP__SUBMISSIONS_LISTEN") {
+        cfg.smtp.submissions_listen = subs;
+    }
+    if let Ok(imap) = std::env::var("MEGHADUTA__IMAP__LISTEN") {
+        cfg.imap.listen = imap;
+    }
+    if let Ok(pop3) = std::env::var("MEGHADUTA__POP3__LISTEN") {
+        cfg.pop3.listen = pop3;
+    }
+    if let Ok(root) = std::env::var("MEGHADUTA__STORAGE__MAILDIR_ROOT") {
+        cfg.storage.maildir_root = PathBuf::from(root);
+    }
+    if let Ok(spool) = std::env::var("MEGHADUTA__STORAGE__SPOOL_DIR") {
+        cfg.storage.spool_dir = PathBuf::from(spool);
+    }
+    if let Ok(cert) = std::env::var("MEGHADUTA__TLS__CERT_PATH") {
+        cfg.tls.cert_path = PathBuf::from(cert);
+    }
+    if let Ok(key) = std::env::var("MEGHADUTA__TLS__KEY_PATH") {
+        cfg.tls.key_path = PathBuf::from(key);
+    }
+    if let Ok(users) = std::env::var("MEGHADUTA__SECURITY__USERS_PATH") {
+        cfg.security.users_path = Some(PathBuf::from(users));
+    }
+    if let Ok(req_tls) = std::env::var("MEGHADUTA__SECURITY__REQUIRE_TLS_FOR_AUTH") {
+        let val = req_tls
+            .parse::<bool>()
+            .map_err(|err| ConfigError::Validation {
+                field: "security.require_tls_for_auth",
+                reason: format!(
+                    "invalid boolean in MEGHADUTA__SECURITY__REQUIRE_TLS_FOR_AUTH: {err}"
+                ),
+            })?;
+        cfg.security.require_tls_for_auth = Some(val);
     }
     Ok(())
 }

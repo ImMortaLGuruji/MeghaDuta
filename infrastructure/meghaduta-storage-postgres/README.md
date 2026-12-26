@@ -1,45 +1,44 @@
 # meghaduta-storage-postgres
 
-**Architectural layer:** Infrastructure Adapter
-**Workspace path:** `infrastructure/meghaduta-storage-postgres/`
+**Architectural layer:** Infrastructure Adapter (Layer 5)  
+**Workspace path:** `infrastructure/meghaduta-storage-postgres/`  
+**Status:** Stub (planned Phase 3: v0.3.0+)
 
-Clustered PostgreSQL repository adapter (planned Phase 3: v0.3.0+).
-
----
-
-## Responsibility
-
-Clustered PostgreSQL repository adapter (planned Phase 3: v0.3.0+).
+Placeholder crate reserving the Layer 5 adapter for clustered PostgreSQL repositories.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** `MeghadutaStoragePostgresError`, `crate_name` (stub)
 
-**This crate MUST NOT depend on:** `other infrastructure/*, protocols/*, apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/05_implementation.md](../../docs/05_implementation.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/lib.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `async-trait`
+- **MUST NOT depend on:** other `infrastructure/*`, `protocols/*`, `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- Database connections MUST use bounded connection pools.
-- All SQL queries MUST use parameterized prepared statements.
+- Will use bounded connection pools and parameterized queries.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-storage-postgres
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** N/A
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

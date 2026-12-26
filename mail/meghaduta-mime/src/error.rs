@@ -1,4 +1,4 @@
-//! Error types for RFC 2045–2049 MIME parsing and transfer-encoding decoding.
+//! Error types for RFC 2045-2049 MIME parsing and transfer-encoding decoding.
 
 use meghaduta_domain::DomainError;
 

@@ -53,6 +53,7 @@ A modern, memory-safe TLS library must be selected for MeghaDūta.
 
 - `rustls` does not support obsolete ciphers. Ancient, non-compliant remote MTAs attempting connection with legacy ciphers will fail to negotiate TLS (falling back to cleartext relay if opportunistic, or dropping if mandatory).
 - ALPN and server SNI configuration must be managed through `rustls::ServerConfig`.
+- **v0.1.0 Implementation Note:** `meghaduta-networking::TlsConfig` enforces `TLS13` and `TLS12` only and loads PEM certificates via `TlsConfig::from_pem_files` across `smtpd`, `imapd`, and `pop3d`. Outbound `OutboundRelayEngine` (`meghaduta-delivery`) currently connects over plain TCP port 25; opportunistic outbound `STARTTLS` is targeted for **v0.1.x**, with DANE (RFC 7672) and MTA-STS (RFC 8461) in **v1.0.0**.
 
 ### Cross-References
 

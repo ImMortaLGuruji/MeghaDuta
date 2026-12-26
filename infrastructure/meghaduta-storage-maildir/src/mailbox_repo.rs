@@ -163,10 +163,15 @@ impl MailboxRepository for MaildirMailboxRepository {
         if !dir.join(".uidlist").exists() {
             Self::write_uidlist(&dir, &list).await?;
         }
+        let uid_validity = UidValidity::new(list.uid_validity)
+            .or_else(|| UidValidity::new(1))
+            .ok_or_else(|| DomainError::Storage {
+                retryable: false,
+                message: "invalid UIDVALIDITY value".to_string(),
+            })?;
         Ok(FolderInfo {
             id: folder.clone(),
-            uid_validity: UidValidity::new(list.uid_validity)
-                .unwrap_or(UidValidity::new(1).unwrap_or_else(|| unreachable!())),
+            uid_validity,
             next_uid: Uid::new(list.next_uid).unwrap_or_else(Uid::first),
             message_count: list.entries.len(),
         })

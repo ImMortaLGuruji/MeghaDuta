@@ -1,0 +1,67 @@
+# MeghaDūta v0.1.x Configuration Example
+# Copy to config.toml and adjust paths, hostnames, and domains for your environment.
+# Validate with: meghaduta-cli config-check --config config.toml
+#
+# Precedence: CLI overrides -> MEGHADUTA__* env vars -> config.toml -> built-in defaults.
+# Unknown keys are rejected strictly (#[serde(deny_unknown_fields)]).
+
+version = 1
+
+[server]
+# Fully qualified domain name announced in SMTP 220/EHLO, IMAP, and POP3 greetings.
+hostname = "mx1.example.com"
+# Domains accepted for local inbound delivery on Port 25 (prevents open relay).
+local_domains = ["example.com", "mx1.example.com"]
+# Maximum accepted message payload size (default: 35 MiB / 36,700,160 bytes).
+max_message_size_bytes = 36700160
+# Per-read inactivity timeout in seconds (Slowloris defense).
+inactivity_timeout_secs = 30
+# Global and per-IP concurrent connection ceilings.
+max_connections = 1024
+max_connections_per_ip = 32
+
+[smtp]
+# Port 25: unauthenticated server-to-server MX relay (local_domains only).
+relay_listen = "0.0.0.0:25"
+# Port 587: authenticated submission with STARTTLS upgrade.
+submission_listen = "0.0.0.0:587"
+# Port 465: authenticated submission with implicit TLS (RFC 8314).
+submissions_listen = "0.0.0.0:465"
+# Maximum RCPT TO commands per SMTP transaction.
+max_recipients = 100
+
+[imap]
+# Port 993: implicit TLS IMAP4rev2 + IDLE listener.
+listen = "0.0.0.0:993"
+
+[pop3]
+# Port 995: implicit TLS POP3 listener.
+listen = "0.0.0.0:995"
+
+[storage]
+# v0.1.x supports the local POSIX filesystem backend ("maildir").
+backend = "maildir"
+# Stores immutable mail payloads, envelope JSON, metadata sidecars, and per-user folders/.uidlist.
+maildir_root = "/var/mail/meghaduta"
+# Stores durable ProcessingJob JSON under queue/ and Delivery JSON under delivery/.
+spool_dir = "/var/spool/meghaduta"
+
+[tls]
+# PEM-encoded certificate chain (fullchain) and PKCS#8 / PKCS#1 / SEC1 private key.
+# For local testing:
+#   openssl req -x509 -newkey rsa:2048 -keyout privkey.pem -out fullchain.pem -days 365 -nodes -subj "/CN=localhost"
+cert_path = "/etc/meghaduta/tls/fullchain.pem"
+key_path = "/etc/meghaduta/tls/privkey.pem"
+
+[telemetry]
+# EnvFilter directive: trace, debug, info, warn, error (or per-crate e.g. "info,meghaduta_smtp=debug").
+level = "info"
+# Set false for compact human-readable console logs during local learning.
+json = true
+
+[security]
+# Enforce TLS before accepting SASL/LOGIN/PASS credentials (RFC 8314). Keep true in production.
+require_tls_for_auth = true
+# Argon2id user credentials file (format: username:<phc_hash>).
+# Create with: echo 'secret-pass' | meghaduta-cli user-add --users-file users.db --username alice --password-stdin
+users_path = "/etc/meghaduta/users.db"

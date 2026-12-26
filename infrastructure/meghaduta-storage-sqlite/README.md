@@ -1,45 +1,44 @@
 # meghaduta-storage-sqlite
 
-**Architectural layer:** Infrastructure Adapter
-**Workspace path:** `infrastructure/meghaduta-storage-sqlite/`
+**Architectural layer:** Infrastructure Adapter (Layer 5)  
+**Workspace path:** `infrastructure/meghaduta-storage-sqlite/`  
+**Status:** Stub (planned Phase 2: v0.2.0)
 
-Embedded SQLite relational metadata adapter (planned Phase 2: v0.2.0).
-
----
-
-## Responsibility
-
-Embedded SQLite relational metadata adapter (planned Phase 2: v0.2.0).
+Placeholder crate reserving the Layer 5 adapter for WAL-mode SQLite relational indexing of mailbox folders, UIDs, metadata, and queue jobs.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** `MeghadutaStorageSqliteError`, `crate_name` (stub)
 
-**This crate MUST NOT depend on:** `other infrastructure/*, protocols/*, apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/05_implementation.md](../../docs/05_implementation.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/lib.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `async-trait`
+- **MUST NOT depend on:** other `infrastructure/*`, `protocols/*`, `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- SQLite databases MUST operate in WAL mode with foreign keys enabled.
-- Multi-folder operations MUST execute within an ACID transaction.
+- Will operate in WAL mode with foreign keys enabled and ACID transactions.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-storage-sqlite
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** N/A
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

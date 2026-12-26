@@ -1,45 +1,46 @@
 # meghaduta-config
 
-**Architectural layer:** Platform Kernel
-**Workspace path:** `kernel/meghaduta-config/`
+**Architectural layer:** Platform Kernel (Layer 4)  
+**Workspace path:** `kernel/meghaduta-config/`  
+**Status:** Implemented
 
-Layered TOML configuration loading, strict schema validation, and reload notifications.
-
----
-
-## Responsibility
-
-Layered TOML configuration loading, strict schema validation, and reload notifications.
+Layered TOML `version = 1` configuration loader with `#[serde(deny_unknown_fields)]`, `MEGHADUTA__*` environment overrides, `Configurable` trait, and `ConfigReloader` watch channel.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** `ServerConfig`, `ServerSection`, `SmtpSection`, `ImapSection`, `Pop3Section`, `StorageSection`, `TlsSection`, `TelemetrySection`, `SecuritySection`, `load_config`, `parse_config_str`, `validate_config`, `ConfigReloader`, `ConfigError`
 
-**This crate MUST NOT depend on:** `mail/*, protocols/*, infrastructure/*, apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/reference/config_and_cli.md](../../docs/reference/config_and_cli.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/lib.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `serde`, `toml`, `secrecy`, `tokio`
+- **MUST NOT depend on:** `mail/*`, `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- Configuration files MUST declare a top-level version = 1 integer field.
-- Unknown or misspelled keys MUST be rejected with validation errors.
+- Top-level `version = 1` is required.
+- Unknown or misspelled keys fail parsing strictly.
+- Secrets (`admin_token`) use `secrecy::SecretString` and are redacted in logs.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-config
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** N/A (platform config)
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::pki_types::{
+    CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
+};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsAcceptor;
@@ -52,6 +54,52 @@ impl std::fmt::Debug for TlsConfig {
 }
 
 impl TlsConfig {
+    /// Builds a [`TlsConfig`] from PEM-encoded certificate chain and PKCS#8/PKCS#1/SEC1 private key files.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NetworkingError::Io`] or [`NetworkingError::Tls`] if files cannot be read or parsed.
+    pub fn from_pem_files(
+        cert_path: &std::path::Path,
+        key_path: &std::path::Path,
+    ) -> Result<Self, NetworkingError> {
+        let cert_pem = std::fs::read_to_string(cert_path)?;
+        let key_pem = std::fs::read_to_string(key_path)?;
+        let certs = parse_pem_blocks(&cert_pem, "CERTIFICATE")
+            .into_iter()
+            .map(CertificateDer::from)
+            .collect::<Vec<_>>();
+        if certs.is_empty() {
+            return Err(NetworkingError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "no CERTIFICATE blocks found in PEM file",
+            )));
+        }
+        let key_der = parse_pem_blocks(&key_pem, "PRIVATE KEY")
+            .into_iter()
+            .next()
+            .map(|b| PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(b)))
+            .or_else(|| {
+                parse_pem_blocks(&key_pem, "RSA PRIVATE KEY")
+                    .into_iter()
+                    .next()
+                    .map(|b| PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(b)))
+            })
+            .or_else(|| {
+                parse_pem_blocks(&key_pem, "EC PRIVATE KEY")
+                    .into_iter()
+                    .next()
+                    .map(|b| PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(b)))
+            })
+            .ok_or_else(|| {
+                NetworkingError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "no PRIVATE KEY block found in PEM file",
+                ))
+            })?;
+        Self::from_der(certs, key_der)
+    }
+
     /// Builds a [`TlsConfig`] from DER-encoded certificate chain and private key,
     /// enforcing TLS 1.2 and TLS 1.3 only.
     ///
@@ -240,6 +288,72 @@ impl NetworkListener {
     pub fn stop(&self) {
         let _ = self.shutdown_tx.send(true);
     }
+}
+
+fn parse_pem_blocks(pem: &str, label: &str) -> Vec<Vec<u8>> {
+    let begin = format!("-----BEGIN {label}-----");
+    let end = format!("-----END {label}-----");
+    let mut blocks = Vec::new();
+    let mut rest = pem;
+    while let Some(start) = rest.find(&begin) {
+        let after_begin = &rest[start + begin.len()..];
+        let Some(end_idx) = after_begin.find(&end) else {
+            break;
+        };
+        let b64_body = &after_begin[..end_idx];
+        if let Some(der) = decode_pem_b64(b64_body) {
+            blocks.push(der);
+        }
+        rest = &after_begin[end_idx + end.len()..];
+    }
+    blocks
+}
+
+fn decode_pem_b64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4];
+    let mut count = 0usize;
+    let mut pad = 0usize;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            buf[count] = 0;
+            count += 1;
+            pad += 1;
+        } else {
+            let v = match b {
+                b'A'..=b'Z' => b - b'A',
+                b'a'..=b'z' => b - b'a' + 26,
+                b'0'..=b'9' => b - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            buf[count] = v;
+            count += 1;
+        }
+        if count == 4 {
+            let n = (u32::from(buf[0]) << 18)
+                | (u32::from(buf[1]) << 12)
+                | (u32::from(buf[2]) << 6)
+                | u32::from(buf[3]);
+            out.push(((n >> 16) & 0xff) as u8);
+            if pad < 2 {
+                out.push(((n >> 8) & 0xff) as u8);
+            }
+            if pad == 0 {
+                out.push((n & 0xff) as u8);
+            }
+            count = 0;
+            pad = 0;
+        }
+    }
+    if count != 0 {
+        return None;
+    }
+    Some(out)
 }
 
 #[cfg(test)]

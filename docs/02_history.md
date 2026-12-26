@@ -10,18 +10,12 @@ This document traces the fifty-year engineering history of internet email. It ad
 
 Before computers were interconnected via packet-switched networks, multi-user computing took place on monolithic mainframe timesharing systems such as the Compatible Time-Sharing System (CTSS) developed at MIT in the early 1960s. Electronic mail in this era existed strictly as local inter-user file exchange.
 
-```
-+-------------------------------------------------------------------------+
-| Monolithic Mainframe Timesharing System (MIT CTSS, circa 1965)          |
-|                                                                         |
-|  User "Alice" Session                   User "Bob" Session              |
-|        │                                      ▲                         |
-|        │ Write Message File                   │ Read File               |
-|        ▼                                      │                         |
-|  +──────────────────────────────────────────────────+                   |
-|  | Shared Local Filesystem: /usr/spool/mail/bob     |                   |
-|  +──────────────────────────────────────────────────+                   |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart TB
+    subgraph Host["Monolithic Mainframe Timesharing System (MIT CTSS, circa 1965)"]
+        A["User Alice Session"] -->|"Write Message File"| FS["Shared Local Filesystem\n/usr/spool/mail/bob"]
+        FS -->|"Read File"| B["User Bob Session"]
+    end
 ```
 
 ### The Architectural Barrier
@@ -45,14 +39,9 @@ Early email was an artifact of local multi-user file systems. The emergence of a
 
 In 1971, the Advanced Research Projects Agency Network (ARPANET) connected independent mainframe computers across research universities and defense contractors. Ray Tomlinson, an engineer at Bolt, Beranek and Newman (BBN), was tasked with adapting local timesharing mail to traverse the network using the early Network Control Program (NCP) and an experimental file transfer program called CPYNET.
 
-```
-              Tomlinson's Addressing Grammar (1971):
-
-                      alice @ host-a.arpa
-                      ─────   ───────────
-                        │          │
-                        │          └── Target Host System
-                        └───────────── Local Mailbox Identity
+```mermaid
+flowchart LR
+    L["alice\n(Local Mailbox Identity)"] --- AT["@"] --- D["host-a.arpa\n(Target Host System)"]
 ```
 
 ### The Selection of the '@' Symbol
@@ -81,14 +70,14 @@ The `@` character solved inter-host addressing by partitioning identity into a l
 
 Throughout the 1970s, ARPANET mail relied on ad-hoc extensions to the File Transfer Protocol (FTP Mail) and proprietary host conventions. Gateways frequently dropped messages due to incompatible command formats and varied line endings. In 1982, Jon Postel authored **RFC 821**, standardizing the **Simple Mail Transfer Protocol (SMTP)**.
 
-```
-+-------------------------------------------------------------------------+
-| Postel's 1982 SMTP Design Invariants (RFC 821)                          |
-|                                                                         |
-|  1. US-ASCII Text Framing: Human-readable commands (HELO, MAIL, RCPT).   |
-|  2. Store-and-Forward Routing: Resilient asynchronous relaying.          |
-|  3. Implicit Institutional Trust: Zero cryptographic authentication.     |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    subgraph RFC821["Postel's 1982 SMTP Design Invariants (RFC 821)"]
+        direction TB
+        I1["1. US-ASCII Text Framing (HELO, MAIL, RCPT, DATA)"]
+        I2["2. Store-and-Forward Routing (resilient async relay)"]
+        I3["3. Implicit Institutional Trust (zero cryptography)"]
+    end
 ```
 
 ### The Three Design Assumptions of RFC 821
@@ -114,20 +103,11 @@ RFC 821 established SMTP as a resilient, text-oriented store-and-forward transfe
 
 RFC 821 and RFC 822 restricted message payloads to 7-bit US-ASCII text. In the early 1990s, the emergence of personal computing and international networking created an urgent demand to exchange non-English text, rich documents, audio, and binary files.
 
-```
-       7-Bit Legacy Mail Relay (RFC 821 Gateway)
-       +───────────────────────────────────────+
-       | Bit 7 (MSB) Stripped: 0x80 -> 0x00    |
-       | Raw Binary Payload Irrevocably Ruined |
-       +───────────────────────────────────────+
-                          │
-                          ▼
-            MIME Solution (RFC 2045-2049)
-       +───────────────────────────────────────+
-       | Encodes 8-bit Binary into 7-bit ASCII |
-       | (Base64 / Quoted-Printable)           |
-       | Traverses Legacy Relays Unharmed!     |
-       +───────────────────────────────────────+
+```mermaid
+flowchart TD
+    L["7-Bit Legacy Mail Relay (RFC 821)\nMSB stripped: 0x80 -> 0x00\nRaw binary corrupted"]
+    M["MIME Solution (RFC 2045-2049)\nEncodes 8-bit binary into 7-bit ASCII\n(Base64 / Quoted-Printable)\nTraverses legacy relays unharmed"]
+    L --> M
 ```
 
 ### The Attachment Crisis
@@ -160,24 +140,19 @@ MIME resolved the 7-bit binary attachment crisis by introducing client-side ASCI
 
 The early ARPANET model assumed users logged into timesharing servers where mail arrived directly on the host's filesystem. The advent of personal computers in the late 1980s broke this model: users worked on standalone desktop workstations connected intermittently via dial-up modems.
 
-```
-                      POP3 (RFC 1939)                                   IMAP4rev2 (RFC 9051)
-           +------------------------------------+               +------------------------------------+
-           | Client-Centric "Download & Delete" |               | Server-Authoritative State Sync    |
-           |                                    |               |                                    |
-           | Client connects briefly, downloads |               | Server retains master message copy |
-           | all messages to local C:\ drive,   |               | Multiple devices see identical     |
-           | and purges server mailbox.         |               | folders, read flags, and metadata. |
-           +------------------------------------+               +------------------------------------+
-                            │                                                    │
-                            ▼                                                    ▼
-           Multi-Device Failure Mode:                           Multi-Device Architectural Solution:
-           Read on desktop -> Gone from phone!                  Read on phone -> Marked read on laptop!
+```mermaid
+flowchart LR
+    subgraph POP["POP3 (RFC 1939) - Download & Delete"]
+        P1["Downloads mail to local disk\nand purges server mailbox"] --> P2["Failure: Read on desktop\n-> gone from phone"]
+    end
+    subgraph IMAP["IMAP4rev2 (RFC 9051) - Server-Authoritative"]
+        I1["Server retains master copy,\nfolders, read flags & metadata"] --> I2["Solution: Read on phone\n-> marked read on laptop"]
+    end
 ```
 
 ### The Post Office Protocol (POP3, RFC 1939)
 
-Standardized in 1988, POP3 modeled the mail server as a temporary physical post office box:
+Standardized originally in 1988 (RFC 1081) and revised in RFC 1939 (1996), POP3 modeled the mail server as a temporary physical post office box:
 
 1. The client dials in and authenticates.
 2. The client downloads all unread messages to its local hard drive.
@@ -196,7 +171,7 @@ Under IMAP:
 - Flags (`\Seen`, `\Flagged`, `\Answered`) are maintained centrally.
 - Mailboxes are organized into server-side folder hierarchies.
 - MIME parsing and search queries execute on the server, allowing mobile clients to fetch individual text parts without downloading multi-megabyte attachments over cellular links.
-- RFC 9051 (IMAP4rev2, 2021) modernized the protocol, making TLS mandatory and eliminating legacy insecure authentication commands.
+- RFC 9051 (IMAP4rev2, 2021) modernized the protocol, forbidding cleartext `LOGIN` without TLS/privacy protection (per RFC 8314) and deprecating legacy insecure mechanisms.
 
 ### Summary
 
@@ -210,23 +185,18 @@ POP3's "download-and-delete" design optimized for single-device offline computin
 
 In the mid-1990s, the National Science Foundation decommissioned the NSFNET backbone, completing the privatization and commercialization of the Internet. The rapid influx of millions of unvetted commercial users exposed the structural vulnerabilities of Postel's 1982 trust model.
 
-```
-+------------------------------------------------------------------------------------+
-| The SMTP Forgery Exploit (1995-2005):                                              |
-|                                                                                    |
-| Attacker on Dial-Up ISP (IP: 203.0.113.44) connects to Victim MTA on Port 25:     |
-|                                                                                    |
-| C: MAIL FROM:<ceo@fortune500.com>     <── Unverified by RFC 821 SMTP!              |
-| S: 250 OK                             <── Server blindly accepts claimed identity  |
-| C: RCPT TO:<finance@fortune500.com>                                                |
-| S: 250 OK                                                                          |
-| C: DATA                                                                            |
-| C: From: "Corporate CEO" <ceo@fortune500.com>                                      |
-| C: Subject: Urgent Wire Transfer                                                   |
-| C: Please wire $500,000 to offshore account 9821 immediately.                      |
-| C: .                                                                               |
-| S: 250 OK Queued                                                                   |
-+------------------------------------------------------------------------------------+
+```mermaid
+sequenceDiagram
+    participant Attacker as Attacker (203.0.113.44)
+    participant MTA as Victim MTA (Port 25)
+
+    Attacker->>MTA: MAIL FROM: ceo@fortune500.com
+    Note over MTA: Unverified by RFC 821 SMTP!
+    MTA-->>Attacker: 250 OK (blindly accepted)
+    Attacker->>MTA: RCPT TO: finance@fortune500.com
+    MTA-->>Attacker: 250 OK
+    Attacker->>MTA: DATA (From: Corporate CEO / Urgent Wire Transfer)
+    MTA-->>Attacker: 250 OK Queued
 ```
 
 ### The Anatomy of the Spam Crisis
@@ -251,25 +221,12 @@ The transition from a closed academic network to an open commercial internet wea
 
 Eliminating sender forgery without discarding existing SMTP software required an evolutionary approach. Between 2000 and 2015, the internet engineering community developed three complementary DNS-based standards to secure sender identity.
 
-```
-+-------------------------------------------------------------------------+
-| EVOLUTION OF EMAIL DOMAIN AUTHENTICATION & POLICY                       |
-|                                                                         |
-|  Phase 1: SPF (RFC 4408 / 7208) [2006]                                  |
-|  - Domain owner authorizes sending IPs via DNS TXT.                     |
-|  - Failure Mode: Validates envelope return-path; leaves visible From:   |
-|    header completely unprotected against spoofing.                      |
-|                                                                         |
-|  Phase 2: DKIM (RFC 4871 / 6376) [2011]                                 |
-|  - Cryptographically signs headers and body hash with asymmetric key.   |
-|  - Failure Mode: Validates signature integrity; does not require that   |
-|    signing domain match the visible From: header.                       |
-|                                                                         |
-|  Phase 3: DMARC (RFC 7489) [2015]                                       |
-|  - Enforces Identifier Alignment between SPF/DKIM and visible From:.    |
-|  - Domain owner specifies policy: none, quarantine, reject.             |
-|  - Closes the phishing loophole completely for aligned domains.         |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    P1["Phase 1: SPF (RFC 4408 / 7208) [2006 / 2014]\nAuthorizes sending IPs via DNS TXT.\nGap: visible From: header unprotected."]
+    P2["Phase 2: DKIM (RFC 4871 / 6376) [2007 / 2011]\nCryptographically signs headers & body.\nGap: signing domain need not match From:."]
+    P3["Phase 3: DMARC (RFC 7489) [2015]\nAligns SPF/DKIM with visible From:.\nEnforces p=none | quarantine | reject."]
+    P1 --> P2 --> P3
 ```
 
 ### Step 1 - SPF: IP Authorization (RFC 4408, RFC 7208)
@@ -305,17 +262,14 @@ SPF authenticated the sending IP against the envelope, DKIM authenticated the me
 
 For the first twenty-five years of SMTP, message content and user credentials traveled across the public internet in unencrypted cleartext. Any intermediate network router, ISP, or state actor could inspect message contents and harvest passwords.
 
-```
-       1999: Opportunistic STARTTLS (RFC 3207)
-       Client: EHLO
-       Server: 250-STARTTLS
-       [Attacker strips "250-STARTTLS" in flight]  <── Downgrade Attack Vector
-       Client: Proceeds in cleartext!
-
-       2018: Implicit TLS (RFC 8314)
-       Port 465 (Submission) / Port 993 (IMAP)
-       TLS Handshake completes BEFORE any protocol greeting!
-       [Zero opportunity for plaintext downgrade attacks]
+```mermaid
+flowchart LR
+    subgraph STARTTLS["1999: Opportunistic STARTTLS (RFC 3207)"]
+        S1["EHLO (plaintext)"] --> S2["MITM strips 250-STARTTLS"] --> S3["Client falls back\nto cleartext"]
+    end
+    subgraph IMPLICIT["2018: Implicit TLS (RFC 8314)"]
+        I1["Ports 465 / 993 / 995"] --> I2["TLS handshake BEFORE\nany protocol greeting"] --> I3["Zero downgrade\nsurface"]
+    end
 ```
 
 ### The Era of Opportunistic STARTTLS (RFC 3207)
@@ -346,16 +300,16 @@ The architecture of internet email cannot be redesigned from scratch because it 
 
 ### Historical Evolution & Failure Modes Matrix
 
-| Era      | Architectural Problem           | Failure Mode Without Standard                    | Engineering Solution                    | RFC Specification            | Modern MeghaDūta Enforcement           |
-| :------- | :------------------------------ | :----------------------------------------------- | :-------------------------------------- | :--------------------------- | :------------------------------------- |
-| **1971** | Cross-host addressing           | Inability to route mail across separate machines | Tomlinson's `user@host` grammar         | RFC 561, RFC 822             | Strict RFC 5322 address parsing        |
-| **1982** | Incompatible transfer daemons   | Network fragmentation and delivery deadlocks     | SMTP store-and-forward state machine    | RFC 821 (Postel)             | RFC 5321 protocol state engine         |
-| **1986** | Multi-device synchronization    | POP3 downloads deleted mail from server          | IMAP server-authoritative state model   | RFC 1064, RFC 9051, RFC 2177 | RFC 9051 IMAP4rev2 with RFC 2177 IDLE  |
-| **1991** | 7-bit ASCII text ceiling        | Binary attachments corrupted by relays           | MIME multipart trees and Base64         | RFC 2045-2049                | `meghaduta-mime` recursive parser      |
-| **1999** | Plaintext wire eavesdropping    | Credential theft and message inspection          | STARTTLS transport encryption           | RFC 3207, RFC 8314           | TLS 1.3 / 1.2 with PFS ciphers         |
-| **2006** | Envelope reverse-path forgery   | Spammers forge sending domain identities         | SPF: IP authorization via DNS TXT       | RFC 4408, RFC 7208           | In-band SPF DNS evaluation             |
-| **2011** | Message tampering in transit    | Modification of bodies by rogue relays           | DKIM: Asymmetric digital signatures     | RFC 4871, RFC 6376           | Cryptographic signature verification   |
-| **2015** | Visible `From:` header spoofing | Attackers pass SPF while spoofing brand          | DMARC: Identifier alignment enforcement | RFC 7489                     | Strict DMARC in-band rejection (`550`) |
+| Era             | Architectural Problem           | Failure Mode Without Standard                    | Engineering Solution                    | RFC Specification                | Modern MeghaDūta Enforcement                                 |
+| :-------------- | :------------------------------ | :----------------------------------------------- | :-------------------------------------- | :------------------------------- | :----------------------------------------------------------- |
+| **1971**        | Cross-host addressing           | Inability to route mail across separate machines | Tomlinson's `user@host` grammar         | RFC 561, RFC 822                 | Strict RFC 5322 address parsing                              |
+| **1982**        | Incompatible transfer daemons   | Network fragmentation and delivery deadlocks     | SMTP store-and-forward state machine    | RFC 821 (Postel)                 | RFC 5321 protocol state engine                               |
+| **1988**        | Multi-device synchronization    | POP3 downloads deleted mail from server          | IMAP server-authoritative state model   | RFC 1064, RFC 9051, RFC 2177     | RFC 9051 IMAP4rev2 with RFC 2177 IDLE                        |
+| **1991**        | 7-bit ASCII text ceiling        | Binary attachments corrupted by relays           | MIME multipart trees and Base64         | RFC 2045-2049                    | `meghaduta-mime` recursive parser                            |
+| **1999**        | Plaintext wire eavesdropping    | Credential theft and message inspection          | STARTTLS transport encryption           | RFC 3207, RFC 8314               | TLS 1.3 / 1.2 with PFS ciphers                               |
+| **2006 / 2014** | Envelope reverse-path forgery   | Spammers forge sending domain identities         | SPF: IP authorization via DNS TXT       | RFC 4408 (2006), RFC 7208 (2014) | In-band SPF DNS evaluation                                   |
+| **2007 / 2011** | Message tampering in transit    | Modification of bodies by rogue relays           | DKIM: Asymmetric digital signatures     | RFC 4871 (2007), RFC 6376 (2011) | Cryptographic signature verification (fail-closed in v0.1.x) |
+| **2015**        | Visible `From:` header spoofing | Attackers pass SPF while spoofing brand          | DMARC: Identifier alignment enforcement | RFC 7489                         | Strict DMARC in-band rejection (`550`)                       |
 
 ### Summary
 

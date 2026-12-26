@@ -1,45 +1,45 @@
 # meghaduta-mailbox
 
-**Architectural layer:** Mail Platform
-**Workspace path:** `mail/meghaduta-mailbox/`
+**Architectural layer:** Mail Platform (Layer 3)  
+**Workspace path:** `mail/meghaduta-mailbox/`  
+**Status:** Implemented (`MailboxError` used by IMAP/POP3; `QuotaEnforcer` ready to wire)
 
-Mailbox folder hierarchies, IMAP namespaces, and per-user storage quota enforcement.
-
----
-
-## Responsibility
-
-Mailbox folder hierarchies, IMAP namespaces, and per-user storage quota enforcement.
+Logical IMAP folder hierarchy protecting mandatory `INBOX`, per-user `QuotaEnforcer`, and `Mailbox` service facade.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** `Mailbox`, `FolderHierarchy`, `QuotaPolicy`, `QuotaEnforcer`, `MailboxError`
 
-**This crate MUST NOT depend on:** `protocols/*, infrastructure/*, apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/deep_dives/04_imap_pop3_and_dsn_deep_dive.md](../../docs/deep_dives/04_imap_pop3_and_dsn_deep_dive.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/lib.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `async-trait`, `meghaduta-domain`
+- **MUST NOT depend on:** `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- Mandatory system folders (e.g., INBOX) MUST NOT be deleted.
-- Storage quotas MUST be evaluated atomically prior to message reference insertion.
+- `INBOX` cannot be deleted.
+- Byte and message quotas are checked before reference insertion.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-mailbox
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** RFC 9051
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

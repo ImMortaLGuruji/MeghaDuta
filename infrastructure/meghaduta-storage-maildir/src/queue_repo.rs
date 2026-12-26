@@ -93,7 +93,10 @@ impl QueueStorage for FilesystemQueueStorage {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let job = Self::read_job_file(&path).await?;
+            let job = match Self::read_job_file(&path).await {
+                Ok(j) => j,
+                Err(_) => continue,
+            };
             if job.is_claimable_at(now) {
                 candidates.push(job);
             }
@@ -196,10 +199,12 @@ impl FilesystemQueueStorage {
 }
 
 fn verify_lease(job: &ProcessingJob, worker_id: &str) -> Result<(), QueueError> {
+    let now = Utc::now();
     match &job.status {
         JobStatus::Leased {
-            worker_id: holder, ..
-        } if holder == worker_id => Ok(()),
+            worker_id: holder,
+            lease_expires_at,
+        } if holder == worker_id && *lease_expires_at > now => Ok(()),
         _ => Err(QueueError::LeaseConflict {
             job_id: job.job_id,
             worker_id: worker_id.to_string(),

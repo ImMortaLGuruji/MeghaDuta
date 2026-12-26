@@ -10,15 +10,25 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 tokio = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }
 meghaduta-config = { workspace = true }
-meghaduta-lifecycle = { workspace = true }
 meghaduta-telemetry = { workspace = true }
 meghaduta-networking = { workspace = true }
 meghaduta-security = { workspace = true }
 meghaduta-domain = { workspace = true }
+meghaduta-queue = { workspace = true }
 meghaduta-smtp = { workspace = true }
 meghaduta-storage-maildir = { workspace = true }
 meghaduta-dns-hickory = { workspace = true }
+
+[dev-dependencies]
+bytes = { workspace = true }
+secrecy = { workspace = true }
+uuid = { workspace = true }
+meghaduta-events = { workspace = true }
+meghaduta-imap = { workspace = true }
+meghaduta-mime = { workspace = true }
+meghaduta-pop3 = { workspace = true }

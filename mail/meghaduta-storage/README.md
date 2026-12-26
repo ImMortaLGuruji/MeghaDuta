@@ -1,45 +1,44 @@
 # meghaduta-storage
 
-**Architectural layer:** Mail Platform
-**Workspace path:** `mail/meghaduta-storage/`
+**Architectural layer:** Mail Platform (Layer 3)  
+**Workspace path:** `mail/meghaduta-storage/`  
+**Status:** Implemented (optional facade; unused by `apps/*` in v0.1.x)
 
-Storage coordinator binding domain lifecycles across Mail, Mailbox, Metadata, and Delivery ports.
-
----
-
-## Responsibility
-
-Storage coordinator binding domain lifecycles across Mail, Mailbox, Metadata, and Delivery ports.
+Coordinates `MailRepository`, `MailboxRepository`, and `MetadataRepository` while keeping immutable payloads separate from mutable mailbox state.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** `StorageCoordinator`, `StorageError`
 
-**This crate MUST NOT depend on:** `meghaduta-delivery, protocols/*, infrastructure/*, apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/03_architecture.md](../../docs/03_architecture.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/lib.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `async-trait`, `meghaduta-domain`
+- **MUST NOT depend on:** `meghaduta-delivery`, `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- Immutable message payloads MUST be coordinated separately from mutable flag states.
-- Storage error conversions MUST preserve underlying I/O and domain contexts.
+- Never mutates immutable `Mail` payloads when updating metadata or flags.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-storage
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** N/A
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

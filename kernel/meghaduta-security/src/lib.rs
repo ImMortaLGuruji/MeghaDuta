@@ -177,6 +177,128 @@ pub trait AuthVerifier: Send + Sync {
     ) -> Result<(), SecurityError>;
 }
 
+/// File-backed Argon2id [`AuthVerifier`] reading `username:phc_hash` lines.
+#[derive(Debug, Clone)]
+pub struct FileAuthVerifier {
+    users: std::collections::HashMap<String, String>,
+    policy: CryptoPolicy,
+    hasher: PasswordManager,
+    /// Precomputed dummy Argon2id hash verified for unknown usernames to equalize timing.
+    dummy_hash: String,
+}
+
+impl FileAuthVerifier {
+    /// Loads user credentials from `path` (one `username:phc_hash` per line; `#` comments ignored).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SecurityError::AuthenticationFailed`] if the file cannot be read.
+    pub fn load(path: &std::path::Path, policy: CryptoPolicy) -> Result<Self, SecurityError> {
+        let raw = std::fs::read_to_string(path).map_err(|_| SecurityError::AuthenticationFailed)?;
+        Ok(Self::from_str_with_policy(&raw, policy))
+    }
+
+    /// Parses `username:phc_hash` entries from an in-memory string.
+    #[must_use]
+    pub fn from_str_with_policy(raw: &str, policy: CryptoPolicy) -> Self {
+        let mut users = std::collections::HashMap::new();
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((user, hash)) = trimmed.split_once(':') {
+                let u = user.trim().to_ascii_lowercase();
+                let h = hash.trim();
+                if !u.is_empty() && !h.is_empty() {
+                    users.insert(u, h.to_string());
+                }
+            }
+        }
+        let hasher = PasswordManager::new();
+        let dummy_hash = hasher
+            .hash_password(&SecretString::from("dummy-timing-equalizer".to_string()))
+            .unwrap_or_default();
+        Self {
+            users,
+            policy,
+            hasher,
+            dummy_hash,
+        }
+    }
+
+    /// Appends or updates a user's Argon2id hash in `path` using atomic temp-file + rename.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SecurityError::HashingFailed`] if hashing or writing fails.
+    pub fn upsert_user_file(
+        path: &std::path::Path,
+        username: &str,
+        password: &SecretString,
+    ) -> Result<(), SecurityError> {
+        let mgr = PasswordManager::new();
+        let hash = mgr.hash_password(password)?;
+        let mut lines: Vec<String> = if path.exists() {
+            std::fs::read_to_string(path)
+                .map_err(|e| SecurityError::HashingFailed(e.to_string()))?
+                .lines()
+                .filter(|l| {
+                    let t = l.trim();
+                    !t.is_empty()
+                        && !t
+                            .split_once(':')
+                            .is_some_and(|(u, _)| u.trim().eq_ignore_ascii_case(username))
+                })
+                .map(str::to_string)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        lines.push(format!("{}:{hash}", username.to_ascii_lowercase()));
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| SecurityError::HashingFailed(e.to_string()))?;
+            }
+        }
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("users");
+        let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+        {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&tmp_path)
+                .map_err(|e| SecurityError::HashingFailed(e.to_string()))?;
+            file.write_all((lines.join("\n") + "\n").as_bytes())
+                .map_err(|e| SecurityError::HashingFailed(e.to_string()))?;
+            file.sync_all()
+                .map_err(|e| SecurityError::HashingFailed(e.to_string()))?;
+        }
+        std::fs::rename(&tmp_path, path)
+            .map_err(|e| SecurityError::HashingFailed(e.to_string()))?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl AuthVerifier for FileAuthVerifier {
+    async fn verify(
+        &self,
+        username: &str,
+        password: &SecretString,
+        is_tls_active: bool,
+    ) -> Result<(), SecurityError> {
+        self.policy.check_auth_transport(is_tls_active)?;
+        let key = username.to_ascii_lowercase();
+        if let Some(phc_hash) = self.users.get(&key) {
+            self.hasher.verify_password(password, phc_hash)
+        } else {
+            // Perform dummy verification to prevent username enumeration timing leaks.
+            let _ = self.hasher.verify_password(password, &self.dummy_hash);
+            Err(SecurityError::AuthenticationFailed)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

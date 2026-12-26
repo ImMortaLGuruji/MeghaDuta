@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use bytes::BytesMut;
 use meghaduta_domain::{
-    Flag, FlagSet, FolderId, MailEventPayload, MailRepository, MailboxRepository, MessageReference,
+    Flag, FlagSet, FolderId, MailEventPayload, MailRepository, MailboxRepository,
 };
 use meghaduta_events::{recv_event, EventBus};
 use meghaduta_networking::TlsConfig;
@@ -98,10 +98,15 @@ impl ImapSession {
         let mut codec = ImapCodec::new();
         let mut read_buf = BytesMut::with_capacity(4096);
 
+        let caps = if !self.is_tls && self.config.crypto_policy.require_tls_for_auth {
+            "IMAP4rev2 IDLE LOGINDISABLED"
+        } else {
+            "IMAP4rev2 IDLE"
+        };
         write_line(
             stream,
             &format!(
-                "* OK [CAPABILITY IMAP4rev2 IDLE] {} MeghaDuta IMAP4rev2",
+                "* OK [CAPABILITY {caps}] {} MeghaDuta IMAP4rev2",
                 self.config.hostname
             ),
         )
@@ -130,7 +135,12 @@ impl ImapSession {
             let tag = tagged.tag;
             match tagged.command {
                 ImapCommand::Capability => {
-                    write_line(stream, "* CAPABILITY IMAP4rev2 IDLE").await?;
+                    let caps = if !self.is_tls && self.config.crypto_policy.require_tls_for_auth {
+                        "IMAP4rev2 IDLE LOGINDISABLED"
+                    } else {
+                        "IMAP4rev2 IDLE"
+                    };
+                    write_line(stream, &format!("* CAPABILITY {caps}")).await?;
                     write_line(stream, &format!("{tag} OK CAPABILITY completed")).await?;
                 }
                 ImapCommand::Noop => {
@@ -198,9 +208,10 @@ impl ImapSession {
                     uid_mode,
                     range,
                     action,
+                    silent,
                     flags,
                 } => {
-                    self.handle_store(stream, &tag, uid_mode, &range, action, &flags)
+                    self.handle_store(stream, &tag, uid_mode, &range, action, silent, &flags)
                         .await?;
                 }
                 ImapCommand::Search { uid_mode, criteria } => {
@@ -284,7 +295,12 @@ impl ImapSession {
         range: &SequenceRange,
         items: &str,
     ) -> Result<(), ImapError> {
-        let AuthState::Selected { user, folder, .. } = &self.state else {
+        let AuthState::Selected {
+            user,
+            folder,
+            read_only,
+        } = &self.state
+        else {
             write_line(stream, &format!("{tag} NO Select a mailbox first")).await?;
             return Ok(());
         };
@@ -297,6 +313,7 @@ impl ImapSession {
         };
 
         let wants_body = items.contains("BODY") || items.contains("RFC822");
+        let is_peek = items.contains("BODY.PEEK");
         let wants_size = items.contains("RFC822.SIZE");
 
         for (idx, msg_ref) in refs.iter().enumerate() {
@@ -306,7 +323,15 @@ impl ImapSession {
                 continue;
             }
 
-            let flags_str = format_flags(&msg_ref.flags);
+            let mut current_flags = msg_ref.flags.clone();
+            if wants_body && !is_peek && !*read_only && !current_flags.contains(&Flag::Seen) {
+                current_flags.insert(Flag::Seen);
+                let _ = self
+                    .mailbox_repo
+                    .update_flags(user, folder, msg_ref.uid, current_flags.clone())
+                    .await;
+            }
+            let flags_str = format_flags(&current_flags);
             if wants_body || wants_size {
                 let mail = self.mail_repo.load(&msg_ref.mail_id).await?;
                 let raw = mail.message.as_slice();
@@ -347,6 +372,7 @@ impl ImapSession {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn handle_store<S: AsyncWrite + Unpin>(
         &self,
         stream: &mut S,
@@ -354,6 +380,7 @@ impl ImapSession {
         uid_mode: bool,
         range: &SequenceRange,
         action: StoreAction,
+        silent: bool,
         flags: &[Flag],
     ) -> Result<(), ImapError> {
         let AuthState::Selected {
@@ -404,15 +431,17 @@ impl ImapSession {
             self.mailbox_repo
                 .update_flags(user, folder, msg_ref.uid, updated.clone())
                 .await?;
-            write_line(
-                stream,
-                &format!(
-                    "* {seq} FETCH (UID {} FLAGS ({}))",
-                    msg_ref.uid.get(),
-                    format_flags(&updated)
-                ),
-            )
-            .await?;
+            if !silent {
+                write_line(
+                    stream,
+                    &format!(
+                        "* {seq} FETCH (UID {} FLAGS ({}))",
+                        msg_ref.uid.get(),
+                        format_flags(&updated)
+                    ),
+                )
+                .await?;
+            }
         }
 
         write_line(stream, &format!("{tag} OK STORE completed")).await?;
@@ -440,7 +469,14 @@ impl ImapSession {
                 "SEEN" => r.flags.contains(&Flag::Seen),
                 "FLAGGED" => r.flags.contains(&Flag::Flagged),
                 "DELETED" => r.flags.contains(&Flag::Deleted),
-                _ => true,
+                _ => {
+                    write_line(
+                        stream,
+                        &format!("{tag} NO Unsupported SEARCH criteria: {criteria}"),
+                    )
+                    .await?;
+                    return Ok(());
+                }
             };
             if matched {
                 let id = if uid_mode {
@@ -481,9 +517,17 @@ impl ImapSession {
             return Ok(());
         }
 
+        // Snapshot references before expunge so exact sequence numbers are emitted per RFC 9051 §7.5.1.
+        let before = self.mailbox_repo.list_references(user, folder).await?;
         let expunged = self.mailbox_repo.expunge(user, folder).await?;
-        for _ in expunged {
-            write_line(stream, "* 1 EXPUNGE").await?;
+        let expunged_set: std::collections::HashSet<_> = expunged.into_iter().collect();
+        let mut removed = 0usize;
+        for (idx, item) in before.iter().enumerate() {
+            if expunged_set.contains(&item.mail_id) {
+                let seq = idx + 1 - removed;
+                write_line(stream, &format!("* {seq} EXPUNGE")).await?;
+                removed += 1;
+            }
         }
         write_line(stream, &format!("{tag} OK EXPUNGE completed")).await?;
         Ok(())
@@ -516,15 +560,24 @@ impl ImapSession {
                 ev = recv_event(&mut rx) => {
                     match ev {
                         Ok(domain_ev) => {
-                            if let MailEventPayload::MailStored { folder: target_folder, .. } = domain_ev.payload {
-                                if &target_folder == folder {
+                            if let MailEventPayload::MailStored { user: target_user, folder: target_folder, .. } = domain_ev.payload {
+                                if target_user.eq_ignore_ascii_case(user) && &target_folder == folder {
                                     let count = self.mailbox_repo.list_references(user, folder).await?.len();
                                     write_line(stream, &format!("* {count} EXISTS")).await?;
                                 }
                             }
                         }
-                        Err(meghaduta_events::EventError::Lagged { .. }) => {}
-                        Err(meghaduta_events::EventError::Closed | meghaduta_events::EventError::HandlerFailed(_)) => {}
+                        Err(meghaduta_events::EventError::Lagged { .. }) => {
+                            // Resync count after lag.
+                            let count = self.mailbox_repo.list_references(user, folder).await?.len();
+                            write_line(stream, &format!("* {count} EXISTS")).await?;
+                        }
+                        Err(meghaduta_events::EventError::Closed) => {
+                            // Exit IDLE cleanly instead of busy-looping when the bus drops.
+                            write_line(stream, &format!("{tag} OK IDLE terminated")).await?;
+                            return Ok(());
+                        }
+                        Err(meghaduta_events::EventError::HandlerFailed(_)) => {}
                     }
                 }
                 read_res = stream.read_buf(read_buf) => {
@@ -588,6 +641,3 @@ async fn write_line<S: AsyncWrite + Unpin>(stream: &mut S, line: &str) -> Result
     stream.flush().await?;
     Ok(())
 }
-
-#[allow(dead_code)]
-fn _unused_ref(_: &MessageReference) {}

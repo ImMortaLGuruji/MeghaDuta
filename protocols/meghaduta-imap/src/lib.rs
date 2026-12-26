@@ -245,6 +245,7 @@ mod tests {
             Uuid::now_v7(),
             Uuid::now_v7(),
             MailEventPayload::MailStored {
+                user: "alice".to_string(),
                 mail_id: mail.id,
                 folder: FolderId::inbox(),
             },

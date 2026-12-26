@@ -51,7 +51,7 @@ A programming language must be chosen that provides the performance and low-leve
 
 - **Steeper Learning Curve:** Borrow checker rules and lifetime annotations introduce cognitive overhead for new contributors.
 - **Compilation Latency:** Compile times are longer than in C or Go, necessitating strict modularization into a 27-crate workspace.
-- **Safe Rust Invariant:** 100% safe Rust is mandated across all domain, protocol, and storage crates. Any unavoidable `unsafe` (e.g., low-level POSIX flags) must be strictly isolated with a `// SAFETY:` rationale.
+- **Safe Rust Invariant:** 100% safe Rust is mandated workspace-wide via `unsafe_code = "forbid"` in the root `Cargo.toml`.
 
 ### Cross-References
 

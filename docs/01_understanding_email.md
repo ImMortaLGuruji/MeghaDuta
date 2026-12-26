@@ -12,46 +12,32 @@ This document provides a comprehensive technical reference for the protocols, da
 
 Internet mail is a decentralized, store-and-forward distributed system operating across autonomous administrative domains without central coordination. Delivering an email from an originator to a recipient requires the coordination of five distinct protocol entities across multiple transport hops and security perimeters. Understanding these boundaries is essential for designing an RFC-compliant mail system.
 
-```
-+----------------------------------------------------------------------------------------------------+
-|                                    ORIGINATING DOMAIN (example.com)                                |
-|                                                                                                    |
-|  +--------------------+   Submission (Port 587 / 465)   +--------------------+     Outbound Spool  |
-|  | Mail User Agent    | ------------------------------> | Mail Submission    | -----------------+  |
-|  | (MUA: Client App)  |   STARTTLS + SASL AUTH          | Agent (MSA)        |   Durable Disk   |  |
-|  +--------------------+   RFC 6409 / RFC 4954           +--------------------+                  |  |
-+-------------------------------------------------------------------------------------------------|--+
-                                                                                                  |
-                                                  DNS MX Query (UDP/TCP 53)                       |
-                                                  Target: meghaduta.dev                           |
-                                                  Response: 10 mx1.meghaduta.dev                  |
-                                                  DNS A/AAAA Query: 198.51.100.15                 |
-                                                                                                  |
-+-------------------------------------------------------------------------------------------------|--+
-|                                    RECIPIENT DOMAIN (meghaduta.dev)                             |
-|                                                                                                 |
-|                                                 Relay Delivery (Port 25)                        |
-|                                                 Opportunistic STARTTLS (RFC 3207)               |
-|                                                 RFC 5321 SMTP Transaction                       |
-|                                                              |                                  |
-|                                                              v                                  |
-|                                                 +--------------------------+                    |
-|                                                 | Mail Transfer Agent      |                    |
-|                                                 | (MTA Ingress: Port 25)   |                    |
-|                                                 +--------------------------+                    |
-|                                                              |                                  |
-|                                                              v                                  |
-|                                                 +--------------------------+                    |
-|                                                 | Mail Delivery Agent      |                    |
-|                                                 | (MDA: Ingress Pipeline)  |                    |
-|                                                 +--------------------------+                    |
-|                                                              |                                  |
-|                                                              v                                  |
-|  +-------------------------+      IMAP4rev2 / IDLE      +--------------------------+            |
-|  | Recipient MUA           | <------------------------- | Message Access Agent     |            |
-|  | (Thunderbird / Mobile)  |     TCP Port 993 (TLS)     | (MAA: IMAP/POP3 Server)  |            |
-|  +-------------------------+                            +--------------------------+            |
-+----------------------------------------------------------------------------------------------------+
+```mermaid
+flowchart TB
+    subgraph Orig["ORIGINATING DOMAIN (example.com)"]
+        direction LR
+        OMUA["Mail User Agent (MUA)"]
+        MSA["Mail Submission Agent (MSA)"]
+        SPOOL["Outbound Spool (Durable Disk)"]
+        OMUA -->|"Port 587 / 465\nSTARTTLS + SASL AUTH\n(RFC 6409 / RFC 4954)"| MSA
+        MSA --> SPOOL
+    end
+
+    DNS["DNS MX + A/AAAA Query\n(UDP/TCP 53)\n10 mx1.meghaduta.dev -> 198.51.100.15"]
+
+    subgraph Recip["RECIPIENT DOMAIN (meghaduta.dev)"]
+        direction TB
+        MTA["Mail Transfer Agent (MTA Ingress: Port 25)"]
+        MDA["Mail Delivery Agent (MDA: Ingress Pipeline)"]
+        MAA["Message Access Agent (MAA: IMAP / POP3)"]
+        RMUA["Recipient MUA (Thunderbird / Mobile)"]
+        MTA --> MDA --> MAA
+        MAA -->|"IMAP4rev2 / IDLE\nTCP Port 993 (TLS)"| RMUA
+    end
+
+    SPOOL -.->|"MX Discovery"| DNS
+    DNS -.-> MTA
+    SPOOL -->|"Relay Delivery (Port 25)\nOpportunistic STARTTLS (RFC 3207)"| MTA
 ```
 
 ### Protocol Entities & Specifications
@@ -103,32 +89,21 @@ The global email system decomposes message transport into distinct functional ag
 
 A central architectural invariant of internet mail is the strict decoupling of the **Transport Envelope** (RFC 5321) from the **Message Content** (RFC 5322). Conflating these two concepts causes delivery failures, routing loops, and security misclassifications.
 
-```
-+------------------------------------------------------------------------------------+
-| RFC 5321 TRANSPORT ENVELOPE (Routing Instructions)                                |
-| Exchanged out-of-band via SMTP commands; consumed and discarded by MTAs.          |
-|                                                                                    |
-|  MAIL FROM:<bounce-handler@example.com>  ──────> Return-Path (Where bounces go)    |
-|  RCPT TO:<bob@meghaduta.dev>             ──────> Forward-Path (Where to deliver)   |
-|                                                                                    |
-|  +------------------------------------------------------------------------------+  |
-|  | RFC 5322 MESSAGE CONTENT (Payload Stream)                                    |  |
-|  | Transmitted during DATA phase; stored verbatim in mailbox; presented to MUA. |  |
-|  |                                                                              |  |
-|  |  Header Section:                                                             |  |
-|  |    From: "Alice User" <alice@example.com>    ──> Visible sender in MUA UI    |  |
-|  |    To: "Bob Recipient" <bob@meghaduta.dev>   ──> Visible recipient in MUA UI |  |
-|  |    Subject: Production Architecture Review                                   |  |
-|  |    Date: Sat, 08 Aug 2026 14:03:00 +0000                                     |  |
-|  |    Message-ID: <unique-uuid-2026@example.com>                                |  |
-|  |    Content-Type: text/plain; charset=utf-8                                   |  |
-|  |                                                                              |  |
-|  |  [Blank Line Delimiter: \r\n]                                                |  |
-|  |                                                                              |  |
-|  |  Body Section:                                                               |  |
-|  |    Systems architecture technical specification...                           |  |
-|  +------------------------------------------------------------------------------+  |
-+------------------------------------------------------------------------------------+
+```mermaid
+flowchart TB
+    subgraph Env["RFC 5321 Transport Envelope (Out-of-Band Routing Instructions)"]
+        direction TB
+        MF["MAIL FROM: bounce-handler@example.com\n(Return-Path: where bounces go)"]
+        RT["RCPT TO: bob@meghaduta.dev\n(Forward-Path: where to deliver)"]
+
+        subgraph Msg["RFC 5322 Message Content (Payload in DATA Phase)"]
+            direction TB
+            HDR["Headers:\nFrom: Alice User <alice@example.com>\nTo: Bob Recipient <bob@meghaduta.dev>\nSubject: Production Architecture Review\nDate: Sat, 08 Aug 2026 14:03:00 +0000\nMessage-ID: unique-uuid-2026@example.com\nContent-Type: text/plain; charset=utf-8"]
+            SEP["Blank Line Delimiter (CRLF)"]
+            BODY["Body:\nSystems architecture technical specification..."]
+            HDR --- SEP --- BODY
+        end
+    end
 ```
 
 ### Key Differences & Failure Modes
@@ -160,71 +135,24 @@ The envelope dictates network transport and error routing; the message content r
 
 The Simple Mail Transfer Protocol (RFC 5321) is an asymmetric, synchronous, command-response protocol. Sessions follow a deterministic state machine over a bi-directional byte stream. Any invalid transition yields an immediate protocol error and aborts or resets the transaction.
 
-```
-                             +--------------------+
-                             |    UNCONNECTED     |
-                             +--------------------+
-                                       |
-                                       | TCP 3-Way Handshake
-                                       v
-                             +--------------------+
-                             | CONNECTED / INIT   |
-                             +--------------------+
-                                       |
-                                       | 220 Service Ready
-                                       v
-               +------------>+--------------------+
-               |             |   GREETING READ    |
-               |             +--------------------+
-               |                       |
-               |                       | EHLO / HELO
-               |                       v
-               |             +--------------------+<--------------------------+
-               |             |   EHLO RECEIVED    |                           |
-               |             +--------------------+                           |
-               |                 |            |                               |
-               |    STARTTLS cmd |            | MAIL FROM: <reverse-path>     |
-               |                 v            |                               |
-               |        +-------------+       |                               |
-               |        | TLS Handshk |       |                               |
-               |        +-------------+       |                               |
-               |                 |            |                               |
-               |                 +------------+                               |
-               |                              |                               |
-               |                              v                               |
-               |  RSET / Error        +-------------------+                   |
-               +----------------------|  MAIL FROM READ   |                   |
-               |                      +-------------------+                   |
-               |                                |                             |
-               |                                | RCPT TO: <forward-path>     |
-               |                                v                             |
-               |  RSET / Error        +-------------------+<-------+          |
-               +----------------------|   RCPT ACCEPTED   |        | RCPT TO  |
-               |                      +-------------------+--------+ (1..N)   |
-               |                                |                             |
-               |                                | DATA                        |
-               |                                v                             |
-               |                      +-------------------+                   |
-               |                      |  AWAITING DATA    |                   |
-               |                      |    (354 Start)    |                   |
-               |                      +-------------------+                   |
-               |                                |                             |
-               |                                | Ingest Stream until         |
-               |                                | <CRLF>.<CRLF>               |
-               |                                v                             |
-               |                      +-------------------+                   |
-               |                      |   DATA COMPLETE   |                   |
-               |                      |  (Commit Engine)  |                   |
-               |                      +-------------------+                   |
-               |                                |                             |
-               |                                | 250 OK / 550 Reject         |
-               +--------------------------------+-----------------------------+
-                                                |
-                                                | QUIT
-                                                v
-                                      +-------------------+
-                                      |  SESSION CLOSED   |
-                                      +-------------------+
+```mermaid
+stateDiagram-v2
+    [*] --> CONNECTED : TCP 3-Way Handshake
+    CONNECTED --> GREETING_READ : 220 Service Ready
+    GREETING_READ --> EHLO_RECEIVED : EHLO / HELO
+    EHLO_RECEIVED --> TLS_HANDSHAKE : STARTTLS
+    TLS_HANDSHAKE --> GREETING_READ : Reset state (RFC 3207)
+    EHLO_RECEIVED --> MAIL_FROM_READ : MAIL FROM
+    MAIL_FROM_READ --> EHLO_RECEIVED : RSET / Error
+    MAIL_FROM_READ --> RCPT_ACCEPTED : RCPT TO
+    RCPT_ACCEPTED --> RCPT_ACCEPTED : RCPT TO (1..N)
+    RCPT_ACCEPTED --> EHLO_RECEIVED : RSET / Error
+    RCPT_ACCEPTED --> AWAITING_DATA : DATA (354 Start)
+    AWAITING_DATA --> DATA_COMPLETE : Stream ends with CRLF.CRLF
+    DATA_COMPLETE --> EHLO_RECEIVED : 250 OK / 451 / 550
+    EHLO_RECEIVED --> [*] : QUIT
+    MAIL_FROM_READ --> [*] : QUIT
+    RCPT_ACCEPTED --> [*] : QUIT
 ```
 
 ### Detailed State Transitions
@@ -283,8 +211,8 @@ C: Date: Sat, 08 Aug 2026 14:03:00 +0000<CRLF>
 C: Content-Type: text/plain; charset=utf-8<CRLF>
 C: <CRLF>
 C: Standard body line.<CRLF>
-C: .This line began with a leading dot in cleartext.<CRLF>
-C: ..This line began with two leading dots in cleartext.<CRLF>
+C: ..This line began with a leading dot in cleartext.<CRLF>
+C: ...This line began with two leading dots in cleartext.<CRLF>
 C: .<CRLF>
 S: 250 2.0.0 OK: message queued 01J5K4QW7Z8YV6MNPRST9A4DEF<CRLF>
 C: QUIT<CRLF>
@@ -295,13 +223,30 @@ S: 221 2.0.0 mx1.meghaduta.dev closing transmission channel<CRLF>
 
 Because the terminating marker of the `DATA` stream is `<CRLF>.<CRLF>`, lines within the body beginning with a period (`.`) would cause premature termination or desynchronization without byte-level escaping.
 
-```
-Sender Cleartext Buffer                 Transmitted Wire Stream                 Receiver Decoded Output
-------------------------                 -----------------------                 -----------------------
-"Standard line\r\n"          ======>     "Standard line\r\n"          ======>    "Standard line\r\n"
-".Leading dot\r\n"           ======>     "..Leading dot\r\n"          ======>    ".Leading dot\r\n"
-"..Two dots\r\n"             ======>     "...Two dots\r\n"            ======>    "..Two dots\r\n"
-[End of Payload]             ======>     ".\r\n"                      ======>    [DATA COMPLETE Signal]
+```mermaid
+flowchart LR
+    subgraph Clear["Sender Cleartext"]
+        C1["Standard line"]
+        C2[".Leading dot"]
+        C3["..Two dots"]
+        C4["End of Payload"]
+    end
+    subgraph Wire["Transmitted Wire Stream"]
+        W1["Standard line"]
+        W2["..Leading dot"]
+        W3["...Two dots"]
+        W4[". (CRLF.CRLF)"]
+    end
+    subgraph Recv["Receiver Decoded Output"]
+        R1["Standard line"]
+        R2[".Leading dot"]
+        R3["..Two dots"]
+        R4["DATA COMPLETE"]
+    end
+    C1 --> W1 --> R1
+    C2 --> W2 --> R2
+    C3 --> W3 --> R3
+    C4 --> W4 --> R4
 ```
 
 - **Sender Rule (Dot-Stuffing):** Before transmitting any line of mail data, the sender MUST examine the first character. If it is a period (`.`, ASCII `0x2E`), the sender MUST prefix an additional period, emitting `..`.
@@ -328,30 +273,16 @@ SMTP framing requires explicit `<CRLF>` delimiters, strict line length bounds of
 
 Because SMTP originally lacked sender verification, modern email security relies on three interlocking standards: **SPF** (IP authorization), **DKIM** (cryptographic payload signatures), and **DMARC** (visible identity alignment).
 
-```
-       RFC 7208: SPF                                        RFC 6376: DKIM
- (Sender Policy Framework)                           (DomainKeys Identified Mail)
-             │                                                    │
-             ▼                                                    ▼
- Validates: Sending Server IP                         Validates: Cryptographic Signature
- Against: RFC 5321 MAIL FROM                         Against: RFC 5322 Headers + Body Hash
- Domain Owner DNS Records                            Domain Owner DNS Public Key
-             │                                                    │
-             └───────────────────────┬────────────────────────────┘
-                                     │
-                                     ▼
-                               RFC 7489: DMARC
-                  (Domain-based Message Authentication, Reporting,
-                                 and Conformance)
-                                     │
-                                     ▼
-                     Validates: Identifier Alignment
-                     Does the authenticated domain (SPF or DKIM) match
-                     the domain in the visible RFC 5322 From: header?
-                                     │
-                                     ▼
-                      Enforces: Domain Owner Policy
-                         (p=none, quarantine, reject)
+```mermaid
+flowchart TB
+    SPF["RFC 7208: SPF\nValidates sending IP vs\nMAIL FROM domain DNS"]
+    DKIM["RFC 6376: DKIM\nValidates cryptographic signature\nvs DNS public key"]
+    DMARC["RFC 7489: DMARC\nChecks identifier alignment\nwith visible From: header"]
+    POLICY["Enforce Domain Policy\np=none | quarantine | reject"]
+
+    SPF --> DMARC
+    DKIM --> DMARC
+    DMARC --> POLICY
 ```
 
 ### 1. Sender Policy Framework (SPF, RFC 7208)
@@ -431,19 +362,18 @@ SMTP was standardized as a 7-bit ASCII transport protocol. Multipurpose Internet
 
 MIME structures messages as hierarchical recursive trees. Leaf nodes encapsulate typed data; container nodes define boundaries:
 
-```
-                          multipart/mixed
-                   (Boundary: "----=_Part_Root_01")
-                                 │
-         ┌───────────────────────┴───────────────────────┐
-         ▼                                               ▼
- multipart/alternative                            application/pdf
-(Boundary: "----=_Part_Alt_02")              (Content-Disposition: attachment)
-         │                                   (Content-Transfer-Encoding: base64)
-    ┌────┴────┐                                          │
-    ▼         ▼                                          ▼
-text/plain  text/html                         [Base64 Encoded Binary]
-  (ASCII)   (HTML/UTF-8)
+```mermaid
+flowchart TD
+    ROOT["multipart/mixed\n(boundary: Part_Root_01)"]
+    ALT["multipart/alternative\n(boundary: Part_Alt_02)"]
+    PDF["application/pdf\n(attachment, base64)"]
+    TXT["text/plain\n(ASCII / UTF-8)"]
+    HTML["text/html\n(HTML / UTF-8)"]
+
+    ROOT --> ALT
+    ROOT --> PDF
+    ALT --> TXT
+    ALT --> HTML
 ```
 
 1. **`multipart/mixed`:** Container for distinct message components (e.g., text body combined with attached binary files).
@@ -483,45 +413,38 @@ Once an incoming message traverses the MTA pipeline, it is committed to non-vola
 
 ### Access Protocols: POP3 vs. IMAP4rev2
 
-```
-                       POP3 (RFC 1939)                                   IMAP4rev2 (RFC 9051)
-            +------------------------------------+               +------------------------------------+
-            | Client-Centric Access Model        |               | Server-Authoritative State Model   |
-            |                                    |               |                                    |
-            | 1. Connect & Authenticate          |               | 1. Connect & Authenticate          |
-            | 2. Download all messages           |               | 2. Synchronize UID & Flag State    |
-            | 3. Issue DELE (purge from server)  |               | 3. Fetch specific parts on demand  |
-            | 4. Disconnect                      |               | 4. Server maintains state & search |
-            +------------------------------------+               +------------------------------------+
-                             │                                                    │
-                             ▼                                                    ▼
-            State lives exclusively on MUA disk.                 Authoritative state persists on server.
-            Multi-device synchronization impossible.             Synchronized across laptop, phone, web.
+```mermaid
+flowchart LR
+    subgraph POP3["POP3 (RFC 1939) - Client-Centric"]
+        P1["1. Connect & Authenticate"] --> P2["2. Download all messages"] --> P3["3. Issue DELE (purge)"] --> P4["4. Disconnect"]
+        P4 --> P5["State lives on MUA disk;\nno multi-device sync"]
+    end
+    subgraph IMAP["IMAP4rev2 (RFC 9051) - Server-Authoritative"]
+        I1["1. Connect & Authenticate"] --> I2["2. Sync UID & Flag state"] --> I3["3. Fetch parts on demand"] --> I4["4. Server retains state & search"]
+        I4 --> I5["Synced across laptop,\nphone, and web"]
+    end
 ```
 
 #### Push Notification Mechanics: IMAP IDLE Extension (RFC 2177)
 
 Polling mailboxes periodically introduces delivery latency and wastes server CPU and network bandwidth. The IMAP `IDLE` extension (RFC 2177) is an optional capability implemented alongside base IMAP4rev1 (RFC 3501) and IMAP4rev2 (RFC 9051) enabling real-time server-push notifications:
 
-```
-[Recipient MUA]                                                     [MeghaDūta IMAP Daemon]
-      │                                                                        │
-      │── 1. C: a01 SELECT INBOX ─────────────────────────────────────────────>│
-      │<─ 2. S: * 44 EXISTS \r\n a01 OK [READ-WRITE] Completed ───────────────│
-      │                                                                        │
-      │── 3. C: a02 IDLE ─────────────────────────────────────────────────────>│
-      │<─ 4. S: + idling ──────────────────────────────────────────────────────│
-      │   [Connection held open indefinitely; no network traffic]              │
-      │                                                                        │
-      │                                                     [Inbound MDA writes new mail to INBOX]
-      │                                                     [Storage Engine emits MailStored event]
-      │                                                                        │
-      │<─ 5. S: * 45 EXISTS ───────────────────────────────────────────────────│
-      │                                                                        │
-      │── 6. C: DONE ─────────────────────────────────────────────────────────>│
-      │<─ 7. S: a02 OK IDLE terminated ────────────────────────────────────────│
-      │                                                                        │
-      │── 8. C: a03 FETCH 45 (FLAGS BODY.PEEK[]) ─────────────────────────────>│
+```mermaid
+sequenceDiagram
+    participant MUA as Recipient MUA
+    participant IMAP as MeghaDuta IMAP Daemon
+    participant MDA as Inbound MDA / Storage
+
+    MUA->>IMAP: a01 SELECT INBOX
+    IMAP-->>MUA: * 44 EXISTS / a01 OK [READ-WRITE]
+    MUA->>IMAP: a02 IDLE
+    IMAP-->>MUA: + idling
+    Note over MUA,IMAP: Connection held open with zero polling traffic
+    MDA->>IMAP: MailStored event (new message in INBOX)
+    IMAP-->>MUA: * 45 EXISTS
+    MUA->>IMAP: DONE
+    IMAP-->>MUA: a02 OK IDLE terminated
+    MUA->>IMAP: a03 FETCH 45 (FLAGS BODY.PEEK[])
 ```
 
 1. The client issues `IDLE`.

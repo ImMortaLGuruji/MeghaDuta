@@ -293,3 +293,11 @@ A headless background daemon (`apps/worker`) serving strictly as an Application 
 | RFC 4616        | PLAIN SASL Mechanism                            | `meghaduta-smtp`, `meghaduta-imap`                   |
 | RFC 3207        | SMTP Service Extension for Secure SMTP over TLS | `meghaduta-smtp`                                     |
 | RFC 8314        | Cleartext Considered Obsolete                   | `meghaduta-smtp`, `meghaduta-imap`, `meghaduta-pop3` |
+| RFC 6409        | Message Submission for Mail                     | `meghaduta-smtp` (Ports 587 / 465)                   |
+| RFC 3463        | Enhanced Mail System Status Codes               | `meghaduta-smtp`, `meghaduta-delivery`               |
+| RFC 3464        | Delivery Status Notifications (DSN)             | `meghaduta-delivery`                                 |
+| RFC 2047        | MIME Encoded-Word Header Extensions             | `meghaduta-mime`                                     |
+| RFC 2177        | IMAP4 IDLE Command                              | `meghaduta-imap`                                     |
+| RFC 2449        | POP3 Extension Mechanism (`CAPA`, line limits)  | `meghaduta-pop3`                                     |
+| RFC 4422        | SASL Framework                                  | `meghaduta-smtp`, `meghaduta-security`               |
+| RFC 8301        | Cryptographic Algorithm Requirements for DKIM   | `meghaduta-domain`                                   |

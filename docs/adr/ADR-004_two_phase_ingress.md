@@ -23,38 +23,36 @@ A balanced execution model is required that provides in-band policy enforcement 
 
 **Adopt a Two-Phase Ingress Execution Model across the MeghaDūta SMTP ingress engine:**
 
-```
-[Remote MTA]            [meghaduta-smtp]       [MailRepository]     [meghaduta-queue]      [Scheduler / Delivery]
-     │                         │                      │                     │                       │
-     │── 1. TCP Handshake ────>│                      │                     │                       │
-     │── 2. EHLO / STARTTLS ──>│                      │                     │                       │
-     │── 3. MAIL FROM/RCPT TO >│                      │                     │                       │
-     │                         │── Check Policy ─────>│                     │                       │
-     │<── 250 OK ──────────────│                      │                     │                       │
-     │                         │                      │                     │                       │
-     │── 4. DATA [Stream] ────>│                      │                     │                       │
-     │                         │── Stage Buffer ─────>│                     │                       │
-     │                         │                      │                     │                       │
-     │========= PHASE 1: SYNCHRONOUS IN-BAND VALIDATION ====================│                       │
-     │                         │                      │                     │                       │
-     │                         │── SPF/DKIM/DMARC ───>│                     │                       │
-     │                         │<─ Validation Verdict │                     │                       │
-     │                         │   [If Reject: 550]   │                     │                       │
-     │                         │                      │                     │                       │
-     │========= PHASE 2: INGRESS DURABILITY & ASYNC YIELD ==================│                       │
-     │                         │                      │                     │                       │
-     │                         │── Persist Mail ─────>│                     │                       │
-     │                         │   (POSIX tmp->new)   │                     │                       │
-     │                         │<─ MailId Committed ──│                     │                       │
-     │                         │                      │                     │                       │
-     │                         │── Enqueue Job ────────────────────────────>│                       │
-     │                         │   (ProcessingJob)    │                     │                       │
-     │                         │<── Job Persisted ──────────────────────────│                       │
-     │                         │                      │                     │                       │
-     │<── 250 OK: Accepted ────│                      │                     │                       │
-     │    (Custody Assumed)    │                      │                     │                       │
-     │                         │                      │                     │── Dispatch Job ──────>│
-     │                         │                      │                     │   (Sequential Exec)   │
+```mermaid
+sequenceDiagram
+    participant MTA as Remote MTA
+    participant SMTP as meghaduta-smtp
+    participant MailRepo as MailRepository
+    participant Queue as meghaduta-queue
+    participant Sched as Scheduler / Delivery
+
+    MTA->>SMTP: 1. TCP Handshake
+    MTA->>SMTP: 2. EHLO / STARTTLS
+    MTA->>SMTP: 3. MAIL FROM / RCPT TO
+    SMTP-->>MTA: 250 OK
+    MTA->>SMTP: 4. DATA [Stream]
+
+    rect rgb(235, 243, 255)
+        Note over SMTP,MailRepo: PHASE 1: Synchronous In-Band Validation
+        SMTP->>SMTP: SPF / DKIM / DMARC evaluation
+        Note right of SMTP: If Reject: 550 5.7.1
+    end
+
+    rect rgb(235, 250, 238)
+        Note over SMTP,Queue: PHASE 2: Ingress Durability & Async Yield
+        SMTP->>MailRepo: Persist Mail (POSIX tmp -> new)
+        MailRepo-->>SMTP: MailId committed
+        SMTP->>Queue: Enqueue ProcessingJob
+        Queue-->>SMTP: Job persisted
+        SMTP-->>MTA: 250 OK (Custody assumed)
+    end
+
+    Queue->>Sched: Dispatch Job (Sequential Executor)
 ```
 
 - **Phase 1 (Synchronous In-Band Policy Validation):**
@@ -85,7 +83,7 @@ A balanced execution model is required that provides in-band policy enforcement 
 
 ### Constraints
 
-- Synchronous Phase 1 requires non-blocking asynchronous DNS resolution (`hickory-dns`) to prevent slow external DNS servers from blocking worker threads.
+- Synchronous Phase 1 requires non-blocking asynchronous DNS resolution (`hickory-resolver`) to prevent slow external DNS servers from blocking worker threads.
 - In-band checks must enforce a strict timeout (e.g., 5 seconds for DNS lookups) before falling back to temporary `451 4.7.1` deferrals.
 
 ### Cross-References

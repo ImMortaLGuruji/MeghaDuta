@@ -1,45 +1,44 @@
 # meghaduta-cli
 
-**Architectural layer:** Application
-**Workspace path:** `apps/meghaduta-cli/`
+**Architectural layer:** Application Binary (Layer 1)  
+**Workspace path:** `apps/meghaduta-cli/`  
+**Status:** Implemented
 
-Operator administrative CLI utility for mailbox, user, queue, and index management.
-
----
-
-## Responsibility
-
-Operator administrative CLI utility for mailbox, user, queue, and index management.
+Administrative CLI for config validation, Argon2id password hashing, atomic user provisioning (`--password-stdin`), and mailbox listing.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** CLI: `config-check`, `hash-password`, `user-add`, `mailbox-list`
 
-**This crate MUST NOT depend on:** `library crates must not depend on apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/reference/config_and_cli.md](../../docs/reference/config_and_cli.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/main.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `anyhow`, `tokio`, `clap`, `secrecy`, `meghaduta-config`, `meghaduta-security`, `meghaduta-domain`, `meghaduta-storage-maildir`
+- **MUST NOT depend on:** library crates must never depend on `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- All operator inputs MUST be validated before storage modifications.
-- Operations MUST return standard Unix exit codes.
+- Prefers `--password-stdin` to keep secrets out of shell history and process lists.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-cli
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** RFC 9106
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

@@ -16,3 +16,6 @@ serde = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 meghaduta-events = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

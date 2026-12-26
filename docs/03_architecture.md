@@ -56,7 +56,7 @@ impl EmailAddress {
 
         if local_part.is_empty() { return Err(EmailAddressError::EmptyLocalPart); }
         if local_part.len() > 64 { return Err(EmailAddressError::LocalPartTooLong); }
-        if domain.is_empty() || domain.len() > 255 { return Err(EmailAddressError::DomainTooLong); }
+        if domain.is_empty() || domain.len() > 253 { return Err(EmailAddressError::DomainTooLong); }
 
         for ch in local_part.chars() {
             if ch.is_control() || ch == ' ' || ch == '@' || ch == '<' || ch == '>' {
@@ -178,31 +178,21 @@ MeghaDūta targets POSIX-compliant operating systems (Linux, macOS, BSD). Window
 
 MeghaDūta enforces a **5-layer dependency architecture inspired by Clean Architecture**:
 
-```
-                  ┌───────────────────────────────────────────────┐
-                  │ Layer 1: Applications (Composition Roots)     │
-                  └─────────┬──────────────┬──────────────┬───────┘
-                            │              │              │
-                   composes │     composes │     composes │
-                            ▼              │              │
-                  ┌────────────────────┐   │              │
-                  │ Layer 2: Protocols │   │              │
-                  └─────────┬──────────┘   │              │
-                            │ depends      │              │
-                            ▼              ▼              ▼
-                  ┌───────────────────────────────────────────────┐
-                  │ Layer 3: Mail Platform (Domain & Services)    │
-                  └────────────────────────┬──────────────────────┘
-                                           │ depends
-                                           ▼
-                  ┌───────────────────────────────────────────────┐
-                  │ Layer 4: Platform Kernel (Runtime & Contracts)│
-                  └────────────────────────▲──────────────────────┘
-                                           │
-                                           │ Inward Dependency Inversion
-                  ┌────────────────────────┴──────────────────────┐
-                  │ Layer 5: Infrastructure Adapters (Storage/DNS)│
-                  └───────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    L1["Layer 1: Applications (Composition Roots)"]
+    L2["Layer 2: Protocols"]
+    L3["Layer 3: Mail Platform (Domain & Services)"]
+    L4["Layer 4: Platform Kernel (Runtime & Contracts)"]
+    L5["Layer 5: Infrastructure Adapters (Storage / DNS)"]
+
+    L1 -->|"composes"| L2
+    L1 -->|"composes"| L3
+    L1 -->|"composes"| L4
+    L2 -->|"depends"| L3
+    L3 -->|"depends"| L4
+    L5 -.->|"inward dependency inversion"| L3
+    L5 -.->|"inward dependency inversion"| L4
 ```
 
 ### Layer Constraints:
@@ -221,19 +211,23 @@ MeghaDūta enforces a **5-layer dependency architecture inspired by Clean Archit
 
 For educational environments and small self-hosted deployments, all protocol listeners (SMTP, IMAP, POP3) and queue workers run as co-located daemons on a single host (or optionally within a unified single-process binary in future packaging). Message storage uses the local POSIX filesystem via `meghaduta-storage-maildir`.
 
-```
-+-------------------------------------------------------------------------+
-| Single Host / OS Kernel (v0.1.0 MVP Deployment)                         |
-|                                                                         |
-|  [smtpd :25/:587/:465] [imapd :993]   [pop3d :995]   [worker daemon]    |
-|         │                   │               │                 │         |
-|         └───────────────────┼───────────────┼─────────────────┘         |
-|                             ▼               ▼                           |
-|              +─────────────────────────────────────────+                |
-|              | Local POSIX Filesystem: /var/mail/      |                |
-|              | ($MAILDIR/tmp, new, cur)                |                |
-|              +─────────────────────────────────────────+                |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart TB
+    subgraph Host["Single Host / OS Kernel (v0.1.0 MVP Deployment)"]
+        direction TB
+        subgraph Daemons["Co-located Daemons"]
+            direction LR
+            S["smtpd (:25/:587/:465)"]
+            I["imapd (:993)"]
+            P["pop3d (:995)"]
+            W["worker daemon"]
+        end
+        FS["Local POSIX Filesystem: /var/mail/\n(Maildir++ & Spool)"]
+        S --> FS
+        I --> FS
+        P --> FS
+        W --> FS
+    end
 ```
 
 ### 8.2 Model 2: Multi-Daemon Process Separation (v0.2.0+)
@@ -250,28 +244,16 @@ Ingress nodes operate statelessly behind TCP load balancers. Storage is decouple
 
 MeghaDūta establishes five concentric security trust boundaries:
 
-```
-[Untrusted Internet]
-       │
-═══════╪════════ Boundary 1: Network Ingress (TCP Handshake, TLS Termination, Rate Limits)
-       ▼
-[meghaduta-networking / SmtpCodec]
-       │
-═══════╪════════ Boundary 2: Protocol Framing (1000-Octet Line Limits, Bare-LF Rejection)
-       ▼
-[meghaduta-smtp State Machine]
-       │
-═══════╪════════ Boundary 3: Domain Authentication (SPF, DKIM, DMARC In-Band Validation)
-       ▼
-[meghaduta-domain Engine]
-       │
-═══════╪════════ Boundary 4: Content Inspection (MIME Tree Depth Caps, Antivirus Streaming)
-       ▼
-[meghaduta-storage]
-       │
-═══════╪════════ Boundary 5: Persistent Storage (Atomic POSIX Writes, Secret Zeroization)
-       ▼
-[Local Media / Storage Backend]
+```mermaid
+flowchart TD
+    Internet["Untrusted Internet"]
+    B1["Boundary 1: Network Ingress\n(TCP, TLS, Rate Limits)\nmeghaduta-networking"]
+    B2["Boundary 2: Protocol Framing\n(1000-Octet Limit, Bare-LF Rejection)\nSmtpCodec / meghaduta-smtp"]
+    B3["Boundary 3: Domain Authentication\n(SPF, DKIM, DMARC In-Band)\nmeghaduta-domain"]
+    B4["Boundary 4: Content Inspection\n(MIME Depth/Part/Header Caps)\nmeghaduta-mime"]
+    B5["Boundary 5: Persistent Storage\n(Atomic POSIX Writes, Secret Zeroization)\nLocal Media / Storage Backend"]
+
+    Internet --> B1 --> B2 --> B3 --> B4 --> B5
 ```
 
 Untrusted input is progressively sanitized at each boundary before passing to inner layers.
@@ -284,47 +266,39 @@ Untrusted input is progressively sanitized at each boundary before passing to in
 
 To reconcile in-band policy rejections with high-throughput asynchronous delivery, MeghaDūta processes incoming mail in two distinct phases:
 
-```
-[Remote MTA]            [meghaduta-smtp]       [MailRepository]     [meghaduta-queue]      [Scheduler / Delivery]
-     │                         │                      │                     │                       │
-     │── 1. TCP Handshake ────>│                      │                     │                       │
-     │── 2. EHLO / STARTTLS ──>│                      │                     │                       │
-     │── 3. MAIL FROM/RCPT TO >│                      │                     │                       │
-     │                         │── Check Policy ─────>│                     │                       │
-     │<── 250 OK ──────────────│                      │                     │                       │
-     │                         │                      │                     │                       │
-     │── 4. DATA [Stream] ────>│                      │                     │                       │
-     │                         │── Stage Buffer ─────>│                     │                       │
-     │                         │                      │                     │                       │
-     │========= PHASE 1: SYNCHRONOUS IN-BAND VALIDATION ====================│                       │
-     │                         │                      │                     │                       │
-     │                         │── SPF/DKIM/DMARC ───>│                     │                       │
-     │                         │<─ Validation Verdict │                     │                       │
-     │                         │   [If Reject: 550]   │                     │                       │
-     │                         │                      │                     │                       │
-     │========= PHASE 2: INGRESS DURABILITY & ASYNC YIELD ==================│                       │
-     │                         │                      │                     │                       │
-     │                         │── Persist Mail ─────>│                     │                       │
-     │                         │   (POSIX tmp->new)   │                     │                       │
-     │                         │<─ MailId Committed ──│                     │                       │
-     │                         │                      │                     │                       │
-     │                         │── Enqueue Job ────────────────────────────>│                       │
-     │                         │   (ProcessingJob)    │                     │                       │
-     │                         │<── Job Persisted ──────────────────────────│                       │
-     │                         │                      │                     │                       │
-     │<── 250 OK: Accepted ────│                      │                     │                       │
-     │    (Custody Assumed)    │                      │                     │                       │
-     │                         │                      │                     │── Dispatch Job ──────>│
-     │                         │                      │                     │   (Sequential Exec)   │
-     │                         │                      │                     │                       │
-     │                         │                      │                     │                       │── Execute Processors
-     │                         │                      │                     │                       │   (MIME, Metadata)
-     │                         │                      │                     │                       │
-     │                         │                      │                     │                       │── Assign MailboxRef
-     │                         │                      │                     │                       │   & Record Metadata
-     │                         │                      │                     │                       │
-     │                         │                      │                     │                       │── Emit MailStored
-     │                         │                      │                     │                       │   (Observation Fact)
+```mermaid
+sequenceDiagram
+    participant MTA as Remote MTA
+    participant SMTP as meghaduta-smtp
+    participant MailRepo as MailRepository
+    participant Queue as meghaduta-queue
+    participant Sched as Scheduler / Delivery
+
+    MTA->>SMTP: 1. TCP Handshake
+    MTA->>SMTP: 2. EHLO / STARTTLS
+    MTA->>SMTP: 3. MAIL FROM / RCPT TO
+    SMTP-->>MTA: 250 OK
+    MTA->>SMTP: 4. DATA [Stream]
+
+    rect rgb(235, 243, 255)
+        Note over SMTP,MailRepo: PHASE 1: Synchronous In-Band Validation
+        SMTP->>SMTP: SPF / DKIM / DMARC evaluation
+        Note right of SMTP: If Reject: 550 5.7.1
+    end
+
+    rect rgb(235, 250, 238)
+        Note over SMTP,Queue: PHASE 2: Ingress Durability & Async Yield
+        SMTP->>MailRepo: Persist Mail (POSIX tmp -> new)
+        MailRepo-->>SMTP: MailId committed
+        SMTP->>Queue: Enqueue ProcessingJob
+        Queue-->>SMTP: Job persisted
+        SMTP-->>MTA: 250 OK (Custody assumed)
+    end
+
+    Queue->>Sched: Dispatch Job (Sequential Executor)
+    Sched->>Sched: Run Processors (MIME, Metadata)
+    Sched->>MailRepo: Assign MailboxRef & save Metadata
+    Sched-->>Queue: Emit MailStored (Observation fact)
 ```
 
 1. **Phase 1 (Synchronous In-Band Validation):**
@@ -338,16 +312,16 @@ To reconcile in-band policy rejections with high-throughput asynchronous deliver
 
 To maintain architectural integrity, MeghaDūta rejects the anti-pattern of modeling all system state inside a single monolithic aggregate. Instead, five distinct lifecycles are maintained:
 
-```
-+-------------------------------------------------------------------------+
-| FIVE DECOUPLED LIFECYCLES                                               |
-|                                                                         |
-|  1. Mail: Immutable message content and transport envelope.            |
-|  2. Mailbox: User-visible organization and mutable flag state.          |
-|  3. Metadata: Derived analytical state produced by pipeline processing. |
-|  4. Delivery: Outbound transmission lifecycle and retry schedules.      |
-|  5. Search: Rebuildable derived index projection.                       |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    subgraph Lifecycles["Five Decoupled Domain Lifecycles"]
+        direction TB
+        L1["1. Mail - Immutable message content & envelope"]
+        L2["2. Mailbox - User folders & mutable flags"]
+        L3["3. Metadata - Derived analytical state"]
+        L4["4. Delivery - Outbound transmission & retries"]
+        L5["5. Search - Rebuildable derived projection"]
+    end
 ```
 
 ### 11.1 Canonical Mail Model
@@ -387,16 +361,38 @@ Metadata represents derived analytical state produced by processing stages (e.g.
 
 `Delivery` represents outbound transmission state per recipient:
 
-```
-Delivery
-├── delivery_id: DeliveryId
-├── mail_id: MailId
-├── recipient: EmailAddress
-├── destination_mx: Hostname
-├── status: DeliveryStatus (Queued, Attempting, Delivered, TransientFailure, PermanentFailure)
-├── attempts: u32
-├── retry_schedule: RetryPolicy
-└── last_smtp_response: Option<String>
+```mermaid
+classDiagram
+    class Mail {
+        +MailId id
+        +Envelope envelope
+        +Message message
+    }
+    class Mailbox {
+        +FolderId id
+        +Vec~MessageReference~ refs
+    }
+    class MessageReference {
+        +MailId mail_id
+        +Uid uid
+        +FlagSet flags
+        +Vec~String~ labels
+        +FolderId folder
+        +DateTime received_at
+    }
+    class Delivery {
+        +DeliveryId delivery_id
+        +MailId mail_id
+        +EmailAddress recipient
+        +Option~Hostname~ destination_mx
+        +DeliveryStatus status
+        +u32 attempts
+        +RetryPolicy retry_schedule
+        +Option~String~ last_smtp_response
+    }
+    Mailbox --> MessageReference
+    MessageReference ..> Mail : mail_id
+    Delivery ..> Mail : mail_id
 ```
 
 Delivery state evolves independently as outbound attempts succeed, retry with backoff, or permanently fail.
@@ -409,7 +405,7 @@ The search index is a rebuildable, derived projection (`Canonical Data` $\to$ `I
 
 ## 12. Cargo Workspace
 
-The documentation defines a 27-crate target workspace organized into a 5-layer dependency architecture inspired by Clean Architecture. The actual Cargo workspace and crate dependency graph will be verified during implementation:
+The workspace comprises 27 crates organized into a 5-layer dependency architecture inspired by Clean Architecture:
 
 ```
 meghaduta/
@@ -463,7 +459,7 @@ Ten constitutional dependency invariants govern the workspace:
 7. **Workspace Dependency Inheritance:** Shared third-party crates (`tokio`, `serde`, `thiserror`, `tracing`) MUST be pinned at the workspace root.
 8. **Explicit Feature Flags:** Optional components (e.g., SQLite vs. PostgreSQL) MUST be toggled via Cargo features without polluting default builds.
 9. **Private Implementation Hiding:** Crate internals MUST be marked `pub(crate)`; public exports are limited to domain types and port traits.
-10. **Zero Unchecked Unsafe:** Unsafe code is forbidden unless strictly isolated and accompanied by a `// SAFETY:` rationale.
+10. **Zero Unsafe Code:** Workspace-wide `unsafe_code = "forbid"` is enforced in the root `Cargo.toml`.
 
 ---
 
@@ -471,21 +467,22 @@ Ten constitutional dependency invariants govern the workspace:
 
 Subsystems communicate in-process using strongly typed traits and an asynchronous **Domain Event Bus**:
 
-```
-[Inbound SMTP Ingress Session: correlation_id = c-9021]
+```mermaid
+flowchart TD
+    E101["MailAccepted\n(e-101, causation: e-101)"]
+    E102["SpfVerified\n(e-102, causation: e-101)"]
+    E103["DkimVerified\n(e-103, causation: e-101)"]
+    E104["DmarcEvaluated\n(e-104, causation: e-103)"]
+    E105["MailStored\n(e-105, causation: e-104)"]
+    E106["MailIndexed\n(e-106, causation: e-105)"]
+    E107["ClientNotified\n(e-107, causation: e-105)"]
 
-Event: MailAccepted (event_id: e-101, causation_id: e-101)
-  │
-  ├──> Event: SpfVerified (event_id: e-102, causation_id: e-101)
-  │
-  ├──> Event: DkimVerified (event_id: e-103, causation_id: e-101)
-  │      │
-  │      └──> Event: DmarcEvaluated (event_id: e-104, causation_id: e-103)
-  │             │
-  │             └──> Event: MailStored (event_id: e-105, causation_id: e-104)
-  │                    │
-  │                    ├──> Event: MailIndexed (event_id: e-106, causation_id: e-105)
-  │                    └──> Event: ClientNotified (event_id: e-107, causation_id: e-105)
+    E101 --> E102
+    E101 --> E103
+    E103 --> E104
+    E104 --> E105
+    E105 --> E106
+    E105 --> E107
 ```
 
 ### Event Bus Rules:
@@ -503,19 +500,14 @@ Event: MailAccepted (event_id: e-101, causation_id: e-101)
 
 The processing pipeline operates between the queue and storage:
 
-```
-Mail Accepted
-      │
-      ▼
-Queue Service (Durable Work Scheduling)
-      │
-      ▼
-Scheduler / Executor
-      │
-      ├── Processor A (Validator)
-      ├── Processor B (Enricher)
-      ├── Processor C (Transformer)
-      └── Processor D (Persistor)
+```mermaid
+flowchart TD
+    A["Mail Accepted"] --> Q["Queue Service (Durable Work Scheduling)"]
+    Q --> S["Scheduler / Executor"]
+    S --> PA["Processor A (Validator)"]
+    PA --> PB["Processor B (Enricher)"]
+    PB --> PC["Processor C (Transformer)"]
+    PC --> PD["Processor D (Persistor)"]
 ```
 
 The **Queue Service** owns job persistence and retry lifecycles. The **Scheduler/Executor** determines and coordinates processor execution. Individual **Processors** perform domain tasks without calling one another directly.
@@ -563,15 +555,15 @@ Processors receive read-only `Arc<Mail>` references and return strongly typed ou
 
 Persistence concerns are strictly partitioned across four dedicated repository contracts in `meghaduta-domain`:
 
-```
-+-------------------------------------------------------------------------+
-| FOUR INDEPENDENT REPOSITORY PORTS (meghaduta-domain)                    |
-|                                                                         |
-|  1. MailRepository: Persists and loads immutable RFC 5322 payloads.     |
-|  2. MailboxRepository: Manages user folders, flags, and references.     |
-|  3. MetadataRepository: Persists spam scores, SPF/DKIM/DMARC results.   |
-|  4. DeliveryRepository: Manages outbound transmission jobs and retries. |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    subgraph Ports["Four Independent Repository Ports (meghaduta-domain)"]
+        direction TB
+        P1["1. MailRepository - immutable RFC 5322 payloads"]
+        P2["2. MailboxRepository - user folders, flags & references"]
+        P3["3. MetadataRepository - spam scores & auth verdicts"]
+        P4["4. DeliveryRepository - outbound jobs & retries"]
+    end
 ```
 
 ### 16.1 Persistence Mapping in v0.1.0 MVP
@@ -603,18 +595,19 @@ MeghaDūta adopts standard **Maildir++** conventions to support hierarchical fol
 
 #### POSIX Atomic Delivery Sequence:
 
-```
-[Delivery Service]            [Filesystem tmp/]             [Filesystem new/]             [Filesystem cur/]
-       │                              │                             │                             │
-       │── 1. Generate Unique Name ──>│                             │                             │
-       │── 2. Stream RFC 5322 Bytes ─>│                             │                             │
-       │── 3. File fsync() ──────────>│                             │                             │
-       │── 4. POSIX rename() ─────────┴────────────────────────────>│                             │
-       │   [Atomic Directory Link]                                  │                             │
-       │── 5. Directory fsync() ───────────────────────────────────>│                             │
-       │                                                            │── 6. IMAP Flag Update ─────>│
-       │                                                            │   rename() to cur/          │
-       │                                                            │   appends flags ":2,S" ────>│
+```mermaid
+sequenceDiagram
+    participant Svc as Delivery Service
+    participant Tmp as Filesystem tmp/
+    participant New as Filesystem new/
+    participant Cur as Filesystem cur/
+
+    Svc->>Tmp: 1. Generate unique filename
+    Svc->>Tmp: 2. Stream RFC 5322 bytes
+    Svc->>Tmp: 3. File fsync()
+    Svc->>New: 4. Atomic POSIX rename()
+    Svc->>New: 5. Parent directory fsync()
+    New->>Cur: 6. Flag update: rename() appending ":2,S"
 ```
 
 1. **Unique Name Generation:** The filename incorporates timestamp, PID, microsecond counter, and hostname:
@@ -666,17 +659,22 @@ Framing is handled by `SmtpCodec` enforcing RFC 5321 rules:
 
 MeghaDūta strictly distinguishes between two categories of security:
 
-```
-+------------------------------------+    +------------------------------------+
-| PLATFORM SECURITY                  |    | EMAIL-DOMAIN AUTHENTICATION/POLICY |
-| Scope: Host, transport, and user.  |    | Scope: Domain-level trust policies.|
-|                                    |    |                                    |
-| - SASL PLAIN / LOGIN (RFC 4954)    |    | - SPF: Sender Policy (RFC 7208)    |
-| - Argon2id Password Hashing        |    | - DKIM: Cryptographic Signatures   |
-| - TLS 1.3 / 1.2 Cipher Profiles    |    |   (RFC 6376)                       |
-| - Secret Zeroization (secrecy)     |    | - DMARC: Identifier Alignment      |
-| - Connection Concurrency Limits    |    |   (RFC 7489)                       |
-+------------------------------------+    +------------------------------------+
+```mermaid
+flowchart LR
+    subgraph Plat["PLATFORM SECURITY (Host, Transport, User)"]
+        direction TB
+        PS1["SASL PLAIN / LOGIN (RFC 4954)"]
+        PS2["Argon2id Password Hashing"]
+        PS3["TLS 1.3 / 1.2 Cipher Profiles"]
+        PS4["Secret Zeroization (secrecy)"]
+        PS5["Connection Concurrency Limits"]
+    end
+    subgraph Domain["EMAIL-DOMAIN AUTH & POLICY (Domain Trust)"]
+        direction TB
+        DA1["SPF: Sender Policy (RFC 7208)"]
+        DA2["DKIM: Cryptographic Signatures (RFC 6376)"]
+        DA3["DMARC: Identifier Alignment (RFC 7489)"]
+    end
 ```
 
 <a id="182-parser-bomb-mitigations"></a>
@@ -704,7 +702,7 @@ Beyond parser ceilings, MeghaDūta enforces the following security invariants ac
 
 ### 18.4 Secret Zeroization
 
-All passwords, SASL credentials, and private keys are wrapped in `secrecy::Secret<T>` and explicitly zeroed out of memory upon drop using the `zeroize` crate.
+All passwords, SASL credentials, and private keys are wrapped in `secrecy::SecretString` / `secrecy::SecretBox<T>` (re-exported as `meghaduta_security::Secret<T>`) and explicitly zeroed out of memory upon drop using the `zeroize` crate.
 
 ---
 
@@ -756,20 +754,14 @@ key_path = "/etc/meghaduta/tls/privkey.pem"
 
 MeghaDūta employs a 4-tier testing pyramid:
 
-```
-                    ┌─────────────────────────┐
-                    │ Tier 4: End-to-End RFC  │  Full client-server live testing
-                    │ (Thunderbird, Postfix)  │  (Port 25, 587, 993)
-                    ├─────────────────────────┤
-                    │ Tier 3: Subsystem Ingr. │  Multi-crate data flow tests
-                    │ (Two-Phase Ingress)     │  (Mock DNS, local filesystem)
-                    ├─────────────────────────┤
-                    │ Tier 2: Contract Tests  │  Repository trait validations
-                    │ (MailRepository suites) │  (Maildir, SQLite implementations)
-                    ├─────────────────────────┤
-                    │ Tier 1: Pure Unit Tests │  Grammars, state machines, codecs
-                    │ (Acyclic, deterministic)│  (Zero network or disk I/O)
-                    └─────────────────────────┘
+```mermaid
+flowchart TB
+    T4["Tier 4: End-to-End RFC (Thunderbird, Postfix - Ports 25, 587, 993)"]
+    T3["Tier 3: Subsystem Integration (Two-Phase Ingress, mock DNS, local disk)"]
+    T2["Tier 2: Contract Tests (MailRepository suites across adapters)"]
+    T1["Tier 1: Pure Unit Tests (grammars, state machines, codecs - zero I/O)"]
+
+    T4 --> T3 --> T2 --> T1
 ```
 
 ---
@@ -789,22 +781,14 @@ For the v0.1.0 educational release, architectural correctness and predictability
 
 ## 23. Scalability Roadmap
 
-```
-+-------------------------------------------------------------------------+
-| FOUR EVOLUTIONARY MILESTONES                                            |
-|                                                                         |
-|  Phase 1: v0.1.0 MVP (Current Scope)                                    |
-|  - Single-node server, Maildir storage, sequential pipeline, IMAP4rev2. |
-|                                                                         |
-|  Phase 2: v0.2.0 (Relational Metadata & Full-Text Search)               |
-|  - SQLite metadata backend, in-process Tantivy search, connection pools.|
-|                                                                         |
-|  Phase 3: v0.3.0 (Clustered Scale & DAG Concurrency)                    |
-|  - Clustered PostgreSQL adapter, concurrent wave DAG Scheduler.         |
-|                                                                         |
-|  Phase 4: v1.0.0 (Enterprise Federation)                                |
-|  - Automated ACME TLS, S3 blob storage, DANE (RFC 7672) & MTA-STS.      |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    P1["Phase 1: v0.1.0 MVP\nSingle-node, Maildir,\nsequential pipeline, IMAP4rev2"]
+    P2["Phase 2: v0.2.0\nSQLite metadata, Tantivy\nsearch, connection pools"]
+    P3["Phase 3: v0.3.0\nClustered PostgreSQL,\nparallel wave DAG Scheduler"]
+    P4["Phase 4: v1.0.0\nACME TLS, S3 blobs,\nDANE & MTA-STS"]
+
+    P1 --> P2 --> P3 --> P4
 ```
 
 ---
@@ -825,7 +809,7 @@ For the v0.1.0 educational release, architectural correctness and predictability
 | **[ADR-010](adr/ADR-010_serde.md)**                | serde for Serialization                                       | **Accepted** | Use serde framework for configuration and structured telemetry serialization.                                                   |
 | **[ADR-011](adr/ADR-011_rustls.md)**               | rustls for Transport Layer Security                           | **Accepted** | Adopt pure-safe Rust `rustls` for TLS 1.3 / 1.2 across all protocol listeners and outbound clients.                             |
 | **[ADR-012](adr/ADR-012_event_bus.md)**            | In-Process Domain Event Bus via tokio::sync::broadcast        | **Accepted** | Implement asynchronous publish-subscribe event bus for observation facts; keep primary mail flow driven by queue.               |
-| **[ADR-013](adr/ADR-013_dns_resolver.md)**         | Hickory DNS as Asynchronous DNS & MX Resolver                 | **Accepted** | Adopt `hickory-dns` behind `DnsResolver` trait for non-blocking asynchronous MX, SPF, DKIM, and DMARC resolution.               |
+| **[ADR-013](adr/ADR-013_dns_resolver.md)**         | Hickory DNS as Asynchronous DNS & MX Resolver                 | **Accepted** | Adopt `hickory-resolver` behind `DnsResolver` trait for non-blocking asynchronous MX, SPF, DKIM, and DMARC resolution.          |
 | **[ADR-014](adr/ADR-014_error_handling.md)**       | Strongly Typed Error Architecture with thiserror and anyhow   | **Accepted** | Mandate `thiserror` for strongly typed library error enums with transient/permanent flags; restrict `anyhow` to `apps/*`.       |
 
 ---

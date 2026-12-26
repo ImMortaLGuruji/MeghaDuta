@@ -22,12 +22,12 @@ Rust intentionally omits a built-in async runtime from its standard library. A f
 
 ## Rationale & Alternatives
 
-| Runtime Option                                  | Evaluation                                                                                                                                                              | Decision     |
-| :---------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------- |
-| **Tokio**                                       | Industry-standard work-stealing reactor with extensive production validation. First-class compatibility with networking ecosystem (`rustls`, `hickory-dns`, `tracing`). | **Accepted** |
-| **async-std**                                   | API mirrors standard library, but has smaller ecosystem adoption and requires translation layers to interface with Tokio-native networking libraries.                   | Rejected     |
-| **smol**                                        | Minimalist embeddable runtime; lacks out-of-the-box integrations for TLS, high-throughput DNS, and distributed tracing.                                                 | Rejected     |
-| **Direct OS primitives (`epoll` / `io_uring`)** | Maximizes raw kernel performance, but the prohibitive development and maintenance burden detracts from the project's educational focus on mail systems architecture.    | Rejected     |
+| Runtime Option                                  | Evaluation                                                                                                                                                                   | Decision     |
+| :---------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------- |
+| **Tokio**                                       | Industry-standard work-stealing reactor with extensive production validation. First-class compatibility with networking ecosystem (`rustls`, `hickory-resolver`, `tracing`). | **Accepted** |
+| **async-std**                                   | API mirrors standard library, but has smaller ecosystem adoption and requires translation layers to interface with Tokio-native networking libraries.                        | Rejected     |
+| **smol**                                        | Minimalist embeddable runtime; lacks out-of-the-box integrations for TLS, high-throughput DNS, and distributed tracing.                                                      | Rejected     |
+| **Direct OS primitives (`epoll` / `io_uring`)** | Maximizes raw kernel performance, but the prohibitive development and maintenance burden detracts from the project's educational focus on mail systems architecture.         | Rejected     |
 
 ---
 

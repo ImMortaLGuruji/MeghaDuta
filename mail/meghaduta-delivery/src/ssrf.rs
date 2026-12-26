@@ -29,6 +29,9 @@ const fn is_routable_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 const fn is_routable_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(mapped_v4) = ip.to_ipv4_mapped() {
+        return is_routable_ipv4(mapped_v4);
+    }
     let seg0 = ip.segments()[0];
     let is_ula = (seg0 & 0xfe00) == 0xfc00;
     let is_link_local = (seg0 & 0xffc0) == 0xfe80;

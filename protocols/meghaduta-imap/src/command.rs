@@ -116,6 +116,8 @@ pub enum ImapCommand {
         range: SequenceRange,
         /// Replace, Add, or Remove.
         action: StoreAction,
+        /// Suppress untagged `* FETCH` responses (`.SILENT`).
+        silent: bool,
         /// Target flags.
         flags: Vec<Flag>,
     },
@@ -257,6 +259,7 @@ fn parse_store(uid_mode: bool, args: &str) -> Result<ImapCommand, ParseImapError
     let range =
         SequenceRange::parse(seq).ok_or(ParseImapError::BadSyntax("invalid STORE sequence set"))?;
     let upper_mode = mode_str.to_ascii_uppercase();
+    let silent = upper_mode.ends_with(".SILENT");
     let action = if upper_mode.starts_with("+FLAGS") {
         StoreAction::Add
     } else if upper_mode.starts_with("-FLAGS") {
@@ -272,6 +275,7 @@ fn parse_store(uid_mode: bool, args: &str) -> Result<ImapCommand, ParseImapError
         uid_mode,
         range,
         action,
+        silent,
         flags,
     })
 }

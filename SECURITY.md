@@ -8,13 +8,14 @@ The security posture of **MeghaDūta** is foundational to its mission as an educ
 
 | Version                            | Supported                                |
 | :--------------------------------- | :--------------------------------------- |
+| `0.1.0`                            | Active MVP release                       |
 | `0.1.0-alpha` (Pre-implementation) | Specification and security audit reviews |
 
 ---
 
 ## Reporting a Vulnerability
 
-If you discover a potential security vulnerability in MeghaDūta's specification or upcoming implementation, please report it responsibly:
+If you discover a potential security vulnerability in MeghaDūta's code or documentation, please report it responsibly:
 
 - via GitHub Private Vulnerability Reporting
 - Please provide a detailed description of the issue, reproduction steps, affected crates, and impact assessment.
@@ -52,5 +53,5 @@ To eliminate Denial of Service through parser exhaustion or algorithmic complexi
 
 ### 4. Memory & Secret Hygiene
 
-- All passwords, private keys, and SASL credentials must be wrapped in `secrecy::Secret<T>`, redacted from logs/traces, and deterministically wiped upon drop via `zeroize::Zeroize`.
-- 100% safe Rust is enforced across domain and protocol crates; any FFI interaction requires isolated `// SAFETY:` justifications.
+- All passwords, private keys, and SASL credentials must be wrapped in `secrecy::SecretString` / `secrecy::SecretBox<T>` (aliased as `meghaduta_security::Secret<T>`), redacted from logs/traces, and deterministically wiped upon drop via `zeroize::Zeroize`.
+- 100% safe Rust is enforced globally via `unsafe_code = "forbid"` in the workspace root `Cargo.toml`.

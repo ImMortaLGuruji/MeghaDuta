@@ -1,7 +1,137 @@
-//! Standalone POP3 access daemon composition root.
+//! Standalone POP3 access daemon composition root (`pop3d`).
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use async_trait::async_trait;
+use clap::Parser;
+use meghaduta_config::{load_config, ServerConfig};
+use meghaduta_domain::{MailRepository, MailboxRepository};
+use meghaduta_networking::{ConnectionLimiter, NetworkListener, TlsConfig};
+use meghaduta_pop3::{Pop3Config, Pop3LockManager, Pop3Server};
+use meghaduta_security::{AuthVerifier, CryptoPolicy, FileAuthVerifier, SecurityError};
+use meghaduta_storage_maildir::{MaildirMailRepository, MaildirMailboxRepository};
+use meghaduta_telemetry::{init_telemetry, TelemetryConfig};
+use secrecy::SecretString;
+
+/// Command-line arguments for `pop3d`.
+#[derive(Debug, Parser)]
+#[command(name = "pop3d", about = "MeghaDuta POP3 access daemon")]
+struct Cli {
+    /// Path to TOML configuration file.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Override POP3 listen port.
+    #[arg(long)]
+    port: Option<u16>,
+}
+
+struct DenyAllAuthVerifier;
+
+#[async_trait]
+impl AuthVerifier for DenyAllAuthVerifier {
+    async fn verify(
+        &self,
+        _username: &str,
+        _password: &SecretString,
+        is_tls: bool,
+    ) -> Result<(), SecurityError> {
+        CryptoPolicy::default().check_auth_transport(is_tls)?;
+        Err(SecurityError::AuthenticationFailed)
+    }
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let cfg = match &cli.config {
+        Some(path) => load_config(path)
+            .with_context(|| format!("failed to load config from {}", path.display()))?,
+        None => ServerConfig::default(),
+    };
+
+    let _ = init_telemetry(&TelemetryConfig {
+        level: cfg.telemetry.level.clone(),
+        json_format: cfg.telemetry.json,
+        service_name: "pop3d".to_string(),
+    });
+
+    let mut listen_addr: SocketAddr = cfg
+        .pop3
+        .listen
+        .parse()
+        .context("invalid pop3.listen address")?;
+    if let Some(port) = cli.port {
+        listen_addr.set_port(port);
+    }
+
+    let policy = CryptoPolicy {
+        require_tls_for_auth: cfg.security.require_tls_for_auth.unwrap_or(true),
+        ..CryptoPolicy::default()
+    };
+
+    let tls = if cfg.tls.cert_path.exists() && cfg.tls.key_path.exists() {
+        Some(
+            TlsConfig::from_pem_files(&cfg.tls.cert_path, &cfg.tls.key_path)
+                .context("failed to load TLS certificates")?,
+        )
+    } else {
+        tracing::warn!(
+            cert = %cfg.tls.cert_path.display(),
+            key = %cfg.tls.key_path.display(),
+            "TLS certificate/key not found; pop3d running without TLS (PASS will be rejected if require_tls_for_auth is true)"
+        );
+        None
+    };
+
+    let auth_verifier: Arc<dyn AuthVerifier> = match &cfg.security.users_path {
+        Some(path) if path.exists() => Arc::new(
+            FileAuthVerifier::load(path, policy.clone())
+                .context("failed to load users credential file")?,
+        ),
+        _ => Arc::new(DenyAllAuthVerifier),
+    };
+
+    let mail_repo: Arc<dyn MailRepository> = Arc::new(MaildirMailRepository::new(
+        cfg.storage.maildir_root.clone(),
+        cfg.server.hostname.clone(),
+    ));
+    let mailbox_repo: Arc<dyn MailboxRepository> = Arc::new(MaildirMailboxRepository::new(
+        cfg.storage.maildir_root.clone(),
+    ));
+
+    let pop3_cfg = Pop3Config {
+        hostname: cfg.server.hostname.clone(),
+        inactivity_timeout: Duration::from_secs(cfg.server.inactivity_timeout_secs),
+        tls,
+        crypto_policy: policy,
+    };
+
+    let server = Pop3Server::new(
+        pop3_cfg,
+        mail_repo,
+        mailbox_repo,
+        auth_verifier,
+        Pop3LockManager::new(),
+    );
+    let limiter = ConnectionLimiter::new(
+        cfg.server.max_connections,
+        cfg.server.max_connections_per_ip,
+    );
+    let listener = NetworkListener::bind(listen_addr, limiter)
+        .await
+        .with_context(|| format!("failed to bind POP3 listener on {listen_addr}"))?;
+
+    tracing::info!(addr = %listen_addr, "pop3d listening");
+    tokio::select! {
+        res = server.serve(listener) => res.context("pop3d server error")?,
+        _ = tokio::signal::ctrl_c() => {
+            tracing::info!("pop3d shutting down on signal");
+        }
+    }
     Ok(())
 }
 

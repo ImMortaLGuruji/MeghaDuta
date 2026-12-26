@@ -92,6 +92,7 @@ mod tests {
     fn test_config() -> SmtpConfig {
         SmtpConfig {
             hostname: "mx1.meghaduta.test".to_string(),
+            local_domains: vec!["meghaduta.test".to_string(), "example.org".to_string()],
             max_message_bytes: 1024 * 1024,
             max_recipients: 100,
             inactivity_timeout: Duration::from_secs(5),
@@ -268,6 +269,74 @@ mod tests {
             .await
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         assert!(matches!(res, Err(SmtpError::SmugglingViolation)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn smtp_denies_open_relay_and_queue_failure_returns_451() -> Result<(), SmtpError> {
+        struct FailingNotifier;
+        #[async_trait]
+        impl IngressNotifier for FailingNotifier {
+            async fn on_mail_accepted(&self, _mail_id: MailId) -> Result<(), SmtpError> {
+                Err(SmtpError::Io(std::io::Error::other("spool full")))
+            }
+        }
+
+        let repo = Arc::new(InMemoryMailRepo::default());
+        let mut session = SmtpSession::new(
+            test_config(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            false,
+            repo.clone(),
+            None,
+            vec![],
+            Arc::new(FailingNotifier),
+        );
+
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let server_task = tokio::spawn(async move { session.run(&mut server).await });
+
+        let (c_read, mut c_write) = tokio::io::split(&mut client);
+        let mut lines = BufReader::new(c_read).lines();
+        let _ = lines.next_line().await?;
+        c_write.write_all(b"HELO peer.example\r\n").await?;
+        let _ = lines.next_line().await?;
+        c_write
+            .write_all(b"MAIL FROM:<alice@example.com>\r\n")
+            .await?;
+        let _ = lines.next_line().await?;
+
+        // External recipient on Port 25 must be denied (anti-open-relay).
+        c_write
+            .write_all(b"RCPT TO:<victim@external-domain.net>\r\n")
+            .await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("550 5.7.1"));
+
+        // Local recipient accepted, then queue failure MUST return 451 (never 250 OK).
+        c_write.write_all(b"RCPT TO:<bob@example.org>\r\n").await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("250 "));
+        c_write.write_all(b"DATA\r\n").await?;
+        let _ = lines.next_line().await?;
+        c_write
+            .write_all(b"From: alice@example.com\r\n\r\nhello\r\n.\r\n")
+            .await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("451 4.3.0"));
+        assert!(repo.stored.lock().await.is_empty());
+
+        c_write.write_all(b"QUIT\r\n").await?;
+        let _ = server_task.await;
         Ok(())
     }
 }

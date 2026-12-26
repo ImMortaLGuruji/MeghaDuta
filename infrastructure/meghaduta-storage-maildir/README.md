@@ -1,45 +1,46 @@
 # meghaduta-storage-maildir
 
-**Architectural layer:** Infrastructure Adapter
-**Workspace path:** `infrastructure/meghaduta-storage-maildir/`
+**Architectural layer:** Infrastructure Adapter (Layer 5)  
+**Workspace path:** `infrastructure/meghaduta-storage-maildir/`  
+**Status:** Implemented (in-process `Mutex`; OS `flock`/SQLite planned v0.2.0)
 
-POSIX atomic Maildir++ storage adapter, sidecar metadata, and filesystem queue/delivery repos.
-
----
-
-## Responsibility
-
-POSIX atomic Maildir++ storage adapter, sidecar metadata, and filesystem queue/delivery repos.
+POSIX atomic filesystem implementations of `MailRepository`, `MailboxRepository`, `MetadataRepository`, `DeliveryRepository`, and `QueueStorage`.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** `MaildirMailRepository`, `MaildirMailboxRepository`, `MaildirMetadataRepository`, `FilesystemDeliveryRepository`, `FilesystemQueueStorage`, `MaildirConfig`, `MaildirError`
 
-**This crate MUST NOT depend on:** `other infrastructure/*, protocols/*, apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/deep_dives/05_posix_durability_and_storage.md](../../docs/deep_dives/05_posix_durability_and_storage.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/lib.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `async-trait`, `tokio`, `bytes`, `serde`, `serde_json`, `chrono`, `meghaduta-domain`, `meghaduta-queue`
+- **MUST NOT depend on:** other `infrastructure/*`, `protocols/*`, `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- Deliveries MUST write to tmp/, fsync, and atomically rename to new/.
-- Entity IDs MUST be validated against path traversal before constructing paths.
+- Writes stage in `tmp/`, call `sync_all()`, atomically `rename()`, and `fsync` parent dir on Unix.
+- User and folder segments reject path traversal.
+- Corrupt `.json` spool files are skipped during `claim_next`/`list_due`.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p meghaduta-storage-maildir
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** Maildir++ conventions (note: v0.1.x uses `.eml` + UUID markers, not single-file `mutt`-compatible Maildir)
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

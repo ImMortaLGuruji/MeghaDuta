@@ -10,7 +10,7 @@ This document establishes the structural contract, public API boundaries, respon
 
 ### Introduction
 
-The documentation defines a 27-crate target workspace organized into a 5-layer dependency architecture inspired by Clean Architecture, enforcing physical and mechanical isolation between foundational runtime services, domain business logic, protocol adapters, and binary entry points. The actual Cargo workspace and crate dependency graph will be verified during implementation.
+The workspace comprises 27 crates organized into a 5-layer dependency architecture inspired by Clean Architecture, enforcing physical and mechanical isolation between foundational runtime services, domain business logic, protocol adapters, and binary entry points:
 
 ```
 meghaduta/
@@ -69,19 +69,19 @@ The workspace layout reflects the 5-layer dependency architecture inspired by Cl
 
 The Platform Kernel consists of eight domain-agnostic crates. The Kernel contains zero knowledge of email, MIME, SMTP, or mailboxes. It provides foundational capabilities required by any long-running, fault-tolerant network server.
 
-```
-+-------------------------------------------------------------------------+
-| PLATFORM KERNEL (Layer 4)                                               |
-|                                                                         |
-|  [meghaduta-lifecycle]  ──> Supervised 10-state machine & wave runner   |
-|  [meghaduta-config]     ──> Layered TOML loading & validation           |
-|  [meghaduta-events]     ──> In-process asynchronous Domain Event bus    |
-|  [meghaduta-scheduler]  ──> Execution engine (Sequential MVP / DAG)     |
-|  [meghaduta-networking] ──> TCP listeners, connection limits & TLS      |
-|  [meghaduta-security]   ──> Platform crypto policy & secret zeroization |
-|  [meghaduta-telemetry]  ──> Structured tracing & OpenTelemetry metrics  |
-|  [meghaduta-plugins]    ──> Dynamic capability discovery & sandboxing   |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    subgraph Kernel["PLATFORM KERNEL (Layer 4 - Domain-Agnostic)"]
+        direction TB
+        K1["meghaduta-lifecycle - 10-state FSM & wave runner"]
+        K2["meghaduta-config - Layered TOML loading & validation"]
+        K3["meghaduta-events - In-process Domain Event bus"]
+        K4["meghaduta-scheduler - Sequential MVP / DAG executor"]
+        K5["meghaduta-networking - TCP listeners, limits & TLS"]
+        K6["meghaduta-security - Crypto policy & secret zeroization"]
+        K7["meghaduta-telemetry - Structured tracing & span context"]
+        K8["meghaduta-plugins - Capability discovery & SPI registry"]
+    end
 ```
 
 ### 2.1 Crate Specifications
@@ -147,7 +147,7 @@ The Platform Kernel consists of eight domain-agnostic crates. The Kernel contain
 - **Non-responsibilities:** Does NOT evaluate email-domain authentication policies (SPF, DKIM, DMARC, which are domain-layer processors); does NOT manage socket TLS handshakes directly.
 - **Dependencies:** Depends on `argon2`, `secrecy`, and `zeroize`. MUST NOT depend on Mail Platform or Protocol crates.
 - **Invariants (RFC 2119):**
-  - Cryptographic secrets MUST be wrapped in `secrecy::Secret<T>` and zeroized on drop.
+  - Cryptographic secrets MUST be wrapped in `secrecy::SecretString` / `secrecy::SecretBox<T>` (aliased as `meghaduta_security::Secret<T>`) and zeroized on drop.
   - Weak cryptographic ciphers (RC4, 3DES, MD5) MUST NOT be permitted.
   - Cleartext passwords MUST NOT be accepted over unencrypted connections (RFC 8314).
 - **Public API:** `pub struct CryptoPolicy`, `pub struct Secret<T>`, `pub trait AuthVerifier: Send + Sync`.
@@ -185,19 +185,18 @@ The Platform Kernel provides reusable, domain-agnostic infrastructure. No Kernel
 
 The Mail Platform layer implements the core business logic of email. It encapsulates the domain entities, MIME parsing, mailbox hierarchies, queue scheduling, and defines abstract repository port traits for storage and delivery.
 
-```
-+-------------------------------------------------------------------------+
-| MAIL PLATFORM & DOMAIN ENGINE (Layer 3)                                 |
-|                                                                         |
-|  [meghaduta-domain]     ──> Mail, Mailbox, Metadata, Delivery Lifecycles|
-|                             and Port Traits (Mail, Mailbox, Meta, Dlv)  |
-|  [meghaduta-mime]       ──> Recursive MIME parser & transfer encodings  |
-|  [meghaduta-mailbox]    ──> Folder tree management & quota enforcement  |
-|  [meghaduta-queue]      ──> Durable work scheduling & job lifecycle     |
-|  [meghaduta-delivery]   ──> Outbound MTA transport & DSN generator      |
-|  [meghaduta-storage]    ──> Multi-repository storage coordinator        |
-|  [meghaduta-search]     ──> Rebuildable derived full-text index worker  |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    subgraph Mail["MAIL PLATFORM & DOMAIN ENGINE (Layer 3)"]
+        direction TB
+        M1["meghaduta-domain - Lifecycles & port traits"]
+        M2["meghaduta-mime - Recursive MIME parser & decoders"]
+        M3["meghaduta-mailbox - Folder tree & quota enforcement"]
+        M4["meghaduta-queue - Durable work scheduling & leases"]
+        M5["meghaduta-delivery - Outbound MX relay & DSNs"]
+        M6["meghaduta-storage - Multi-repository coordinator"]
+        M7["meghaduta-search - Rebuildable full-text index (v0.2.0)"]
+    end
 ```
 
 ### 3.1 Crate Specifications
@@ -206,7 +205,7 @@ The Mail Platform layer implements the core business logic of email. It encapsul
 
 - **Responsibilities:** Encapsulates the canonical `Mail` entity (`MailId`, `Envelope`, `Message`), the five distinct lifecycles (`Mail`, `Mailbox`, `Metadata`, `Delivery`, `Search`), `MessageReference` pointing to `MailId`, value objects (`EmailAddress`, `ReversePath`, `ForwardPath`), repository port traits (`MailRepository`, `MailboxRepository`, `MetadataRepository`, `DeliveryRepository`), and the `MailProcessor` trait. All four persistence repository ports are defined in and owned by `meghaduta-domain`.
 - **Non-responsibilities:** Does NOT perform physical disk I/O, SQL queries, network socket reading, or MIME byte streaming.
-- **Dependencies:** Depends exclusively on Platform Kernel crates (`meghaduta-lifecycle`, `meghaduta-events`, `meghaduta-security`). MUST NOT depend on Protocol (Layer 2), Infrastructure (Layer 5), or Application (Layer 1) crates.
+- **Dependencies:** Depends exclusively on `meghaduta-events` (plus `thiserror`, `async-trait`, `bytes`, `serde`, `uuid`, `chrono`). MUST NOT depend on Protocol (Layer 2), Infrastructure (Layer 5), or Application (Layer 1) crates.
 - **Invariants (RFC 2119):**
   - Value objects MUST enforce "Parse, Don't Validate" at construction time.
   - Raw RFC 5322 message payload bytes MUST remain strictly immutable after acceptance.
@@ -292,14 +291,14 @@ The Mail Platform layer encapsulates all email-specific business rules and domai
 
 Protocol crates serve as network-facing adapters. They accept raw socket streams, decode RFC-compliant wire framing, drive protocol state machines, and translate commands into domain operations.
 
-```
-+-------------------------------------------------------------------------+
-| PROTOCOL ADAPTERS (Layer 2)                                             |
-|                                                                         |
-|  [meghaduta-smtp]  ──> Port 25 Relay / 587 & 465 Submission (RFC 5321/6409)|
-|  [meghaduta-imap]  ──> Port 993 (143 STARTTLS) IMAP4rev2 & IDLE (RFC 9051) |
-|  [meghaduta-pop3]  ──> Port 995 (110 STLS) POP3 Access Daemon (RFC 1939)   |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    subgraph Proto["PROTOCOL ADAPTERS (Layer 2)"]
+        direction TB
+        P1["meghaduta-smtp - Port 25 Relay / 587 & 465 Submission (RFC 5321/6409)"]
+        P2["meghaduta-imap - Port 993 IMAP4rev2 & IDLE (RFC 9051/2177)"]
+        P3["meghaduta-pop3 - Port 995 POP3 Access (RFC 1939)"]
+    end
 ```
 
 ### 4.1 Crate Specifications
@@ -351,15 +350,15 @@ Protocol crates translate external RFC wire commands into internal domain calls.
 
 Infrastructure Adapters implement the abstract repository ports defined in `meghaduta-domain` (Layer 3) and SPIs defined in the Platform Kernel (Layer 4). They depend **inward** toward the domain, isolating physical I/O libraries from core business logic.
 
-```
-+-------------------------------------------------------------------------+
-| INFRASTRUCTURE ADAPTERS (Layer 5 - Inward Depending)                    |
-|                                                                         |
-|  [meghaduta-storage-maildir]  ──> POSIX atomic filesystem adapter       |
-|  [meghaduta-storage-sqlite]   ──> Embedded relational ACID metadata     |
-|  [meghaduta-storage-postgres] ──> Clustered enterprise SQL backend      |
-|  [meghaduta-dns-hickory]      ──> Async DNS resolver (MX, TXT lookups)  |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    subgraph Infra["INFRASTRUCTURE ADAPTERS (Layer 5 - Inward Depending)"]
+        direction TB
+        I1["meghaduta-storage-maildir - POSIX atomic filesystem adapter"]
+        I2["meghaduta-storage-sqlite - Embedded relational metadata (v0.2.0)"]
+        I3["meghaduta-storage-postgres - Clustered enterprise SQL (v0.3.0+)"]
+        I4["meghaduta-dns-hickory - Async DNS resolver (MX, TXT, A/AAAA)"]
+    end
 ```
 
 ### 5.1 Crate Specifications
@@ -422,16 +421,16 @@ Infrastructure adapters isolate operating system and database specifics behind d
 
 Application crates are binary executables that serve as the **Composition Root**. They contain no business logic; their role is to parse command-line arguments, load configuration, instantiate concrete infrastructure adapters, inject them into domain services, and supervise runtime lifecycles.
 
-```
-+-------------------------------------------------------------------------+
-| APPLICATION BINARIES (Layer 1)                                          |
-|                                                                         |
-|  [smtpd]          ──> Standalone SMTP ingress daemon                    |
-|  [imapd]          ──> Standalone IMAP4rev2 access daemon                |
-|  [pop3d]          ──> Standalone POP3 access daemon                     |
-|  [worker]         ──> Background queue & scheduled delivery worker      |
-|  [meghaduta-cli]  ──> Operator administrative CLI                       |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    subgraph Apps["APPLICATION BINARIES (Layer 1 - Composition Roots)"]
+        direction TB
+        A1["smtpd - Standalone SMTP ingress daemon"]
+        A2["imapd - Standalone IMAP4rev2 access daemon"]
+        A3["pop3d - Standalone POP3 access daemon"]
+        A4["worker - Background queue & delivery worker"]
+        A5["meghaduta-cli - Operator administrative CLI"]
+    end
 ```
 
 ### 6.1 Application Specifications
@@ -474,7 +473,7 @@ Application crates are binary executables that serve as the **Composition Root**
 - **Invariants (RFC 2119):**
   - In-flight delivery attempts MUST be cleanly completed or returned to the delivery queue upon shutdown.
   - Queue job traversal MUST NOT process the same message concurrently across multiple threads.
-- **CLI Interface:** `worker --config <PATH> [--concurrency <N>]`.
+- **CLI Interface:** `worker --config <PATH> [--batch-size <N>]`.
 
 #### 5. `meghaduta-cli`
 
@@ -484,7 +483,7 @@ Application crates are binary executables that serve as the **Composition Root**
 - **Invariants (RFC 2119):**
   - All operator inputs MUST be validated before executing storage or password modifications.
   - Operations MUST return standard Unix process exit codes (0 for success, non-zero for failure).
-- **CLI Interface:** `meghaduta-cli <SUBCOMMAND> [OPTIONS]` (`mailbox`, `user`, `queue`, `index`).
+- **CLI Interface:** `meghaduta-cli <SUBCOMMAND> [OPTIONS]` (`config-check`, `hash-password`, `user-add`, `mailbox-list`).
 
 ### Summary
 
@@ -498,33 +497,21 @@ Application binaries assemble the dependency graph at startup via dependency inj
 
 To prevent dependency cycles and maintain architectural purity, MeghaDūta enforces ten constitutional dependency rules across all `Cargo.toml` manifests:
 
-```
-                  RULE MATRIX: PERMITTED DEPENDENCY GRAPH
+```mermaid
+flowchart TB
+    L1["Layer 1: Applications (Composition Roots)"]
+    L2["Layer 2: Protocols"]
+    L3["Layer 3: Mail Platform (Domain & Services)"]
+    L4["Layer 4: Platform Kernel (Runtime & Contracts)"]
+    L5["Layer 5: Infrastructure Adapters (Storage / DNS)"]
 
-                  ┌───────────────────────────────────────────────┐
-                  │ Layer 1: Applications (Composition Roots)     │
-                  └─────────┬──────────────┬──────────────┬───────┘
-                            │              │              │
-                   composes │     composes │     composes │
-                            ▼              │              │
-                  ┌────────────────────┐   │              │
-                  │ Layer 2: Protocols │   │              │
-                  └─────────┬──────────┘   │              │
-                            │ depends      │              │
-                            ▼              ▼              ▼
-                  ┌───────────────────────────────────────────────┐
-                  │ Layer 3: Mail Platform (Domain & Services)    │
-                  └────────────────────────┬──────────────────────┘
-                                           │ depends
-                                           ▼
-                  ┌───────────────────────────────────────────────┐
-                  │ Layer 4: Platform Kernel (Runtime & Contracts)│
-                  └────────────────────────▲──────────────────────┘
-                                           │
-                                           │ Inward Dependency Inversion
-                  ┌────────────────────────┴──────────────────────┐
-                  │ Layer 5: Infrastructure Adapters (Storage/DNS)│
-                  └───────────────────────────────────────────────┘
+    L1 -->|"composes"| L2
+    L1 -->|"composes"| L3
+    L1 -->|"composes"| L4
+    L2 -->|"depends"| L3
+    L3 -->|"depends"| L4
+    L5 -.->|"inward dependency inversion"| L3
+    L5 -.->|"inward dependency inversion"| L4
 ```
 
 ### The 10 Constitutional Invariants

@@ -1,4 +1,4 @@
-//! Streaming, bounded RFC 2045–2049 MIME parser and transfer-encoding decoders.
+//! Streaming, bounded RFC 2045-2049 MIME parser and transfer-encoding decoders.
 //!
 //! Enforces MeghaDūta's defense-in-depth anti-DoS ceilings:
 //! - Line length `<= 1,000` octets (RFC 5321 §4.5.3.1.6).

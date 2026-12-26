@@ -1,45 +1,45 @@
 # smtpd
 
-**Architectural layer:** Application
-**Workspace path:** `apps/smtpd/`
+**Architectural layer:** Application Binary (Layer 1)  
+**Workspace path:** `apps/smtpd/`  
+**Status:** Implemented
 
-Standalone SMTP ingress daemon composition root.
-
----
-
-## Responsibility
-
-Standalone SMTP ingress daemon composition root.
+Composition root for the standalone SMTP relay (Port 25) and submission (Ports 587/465) daemon, wiring `DmarcProcessor`, `MaildirMailRepository`, `FilesystemQueueStorage`, and `HickoryDnsResolver`.
 
 ---
 
-## Non-Responsibilities
+## Responsibility & Public API
 
-This crate explicitly does NOT own responsibilities belonging to other architectural layers (see `docs/04_crates.md`).
+**Primary exports / interface:** CLI: `smtpd [--config <PATH>] [--port-relay <PORT>] [--port-submission <PORT>] [--port-submissions <PORT>]`
 
-**This crate MUST NOT depend on:** `library crates must not depend on apps/*`.
+See `src/` for full rustdoc documentation and the companion guide: [docs/00_start_here/quickstart.md](../../docs/00_start_here/quickstart.md).
 
 ---
 
-## Public API
+## Dependencies
 
-See `src/main.rs` and `docs/04_crates.md` for the complete public API contract.
+- **Runtime dependencies (from `Cargo.toml`):** `anyhow`, `async-trait`, `tokio`, `clap`, `tracing`, `meghaduta-config`, `meghaduta-telemetry`, `meghaduta-networking`, `meghaduta-security`, `meghaduta-domain`, `meghaduta-queue`, `meghaduta-smtp`, `meghaduta-storage-maildir`, `meghaduta-dns-hickory`
+- **MUST NOT depend on:** library crates must never depend on `apps/*`
 
 ---
 
 ## Invariants
 
-The following invariants MUST hold at all times:
-
-- MUST validate all dependencies before binding TCP ports.
-- MUST drain active connections within 30 seconds on SIGTERM.
+- Warns loudly when TLS certificates or `users_path` are absent.
+- Enforces `server.local_domains` on Port 25 to prevent open relay.
 
 ---
 
 ## Testing
 
-Run this crate's tests:
-
 ```sh
 cargo test -p smtpd
 ```
+
+---
+
+## RFC & Architecture References
+
+- **RFCs:** RFC 5321, RFC 6409, RFC 3207, RFC 8314
+- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

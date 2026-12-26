@@ -51,6 +51,7 @@ For detailed mechanical specifications of the POSIX atomic write sequence (`tmp/
 - Directory scans scale poorly for mailboxes containing $>10^5$ messages.
 - IMAP UID tracking requires separate per-mailbox index management.
 - Multi-message operations lack ACID transaction semantics across folders.
+- **v0.1.0 Implementation Note:** `meghaduta-storage-maildir` (`MaildirMailRepository`, `MaildirMailboxRepository`, `MaildirMetadataRepository`, `FilesystemQueueStorage`, `FilesystemDeliveryRepository`) uses `tokio::sync::Mutex` + atomic temp-file + `sync_all()` + `rename()` rather than OS `flock` (preserving workspace-wide `unsafe_code = "forbid"`). Cross-process `flock` / SQLite ACID transactions will replace in-process mutexes in **v0.2.0** (`meghaduta-storage-sqlite`).
 
 ### Cross-References
 

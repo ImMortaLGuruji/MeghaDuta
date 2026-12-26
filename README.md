@@ -4,7 +4,7 @@
 [![Rust: 1.80+](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](https://www.rust-lang.org)
 [![Architecture: 5-Layer Dependency](https://img.shields.io/badge/Architecture-5--Layer%20Dependency-emerald.svg)](docs/03_architecture.md)
 [![Standards: RFC-Informed](https://img.shields.io/badge/Standards-RFC--Informed-purple.svg)](docs/01_understanding_email.md)
-[![Version: 0.1.0-alpha](https://img.shields.io/badge/Version-0.1.0--alpha-informational.svg)](CHANGELOG.md)
+[![Version: 0.1.0](https://img.shields.io/badge/Version-0.1.0-informational.svg)](CHANGELOG.md)
 
 An educational, standards-oriented, functional Internet email server built from first principles in Rust.
 
@@ -25,45 +25,55 @@ MeghaDūta is engineered to fulfill two clear missions:
 
 MeghaDūta enforces a **5-layer dependency architecture inspired by Clean Architecture**. Applications and adapters depend on lower-level contracts and services according to the dependency graph. Domain contracts remain independent of protocol and infrastructure implementations, while infrastructure adapters implement domain-defined ports. Infrastructure adapters depend **inward** on domain contracts, satisfying the Dependency Inversion Principle.
 
-```text
-                   External Network (Internet, Clients, MTAs, DNS)
-                                          │
-    ┌─────────────────────────────────────┼─────────────────────────────────────┐
-    │ Port 25 (Relay)         Port 587/465 (Submission)         Port 993 (IMAP) │
-    ▼                                     ▼                                     ▼
-  ┌───────────────────────────────────────────────────────────────────────────────┐
-  │ Layer 1 & 2: Applications & Protocol Servers (apps/*, protocols/*)            │
-  │   • smtpd (RFC 5321, STARTTLS, SMTP AUTH)                                     │
-  │   • imapd (RFC 9051 IMAP4rev2, RFC 2177 IDLE)                                 │
-  │   • pop3d (RFC 1939)                                                          │
-  └───────────────────────────────────────┬───────────────────────────────────────┘
-                                          │ Mail Entity / Protocol Commands
-                                          ▼
-  ┌───────────────────────────────────────────────────────────────────────────────┐
-  │ Layer 3: Mail Platform (mail/*)                                               │
-  │   • meghaduta-domain       Domain entities (Mail, Mailbox, Metadata, Delivery)│
-  │   • meghaduta-mime         Hierarchical RFC 2045-2049 tree parser             │
-  │   • meghaduta-mailbox      Folder hierarchies, quotas, IMAP namespaces        │
-  │   • meghaduta-queue        Durable work scheduling & job lifecycle            │
-  │   • meghaduta-delivery     Outbound MX resolver & SMTP client transport       │
-  │   • meghaduta-storage      Storage coordinator & storage-facing abstractions  │
-  │   • meghaduta-search       Derived full-text index projection (post-v0.1.0)   │
-  └───────────────────────────────────────┬───────────────────────────────────────┘
-                                          │ Runtime Services & Repository Contracts
-                                          ▼
-  ┌───────────────────────────────────────────────────────────────────────────────┐
-  │ Layer 4: Platform Kernel (kernel/*) [Domain-Agnostic]                         │
-  │   • lifecycle (FSM)        • config (layered TOML)   • events (in-process bus)│
-  │   • scheduler (executor)   • networking (TLS/TCP)    • security (crypto)      │
-  │   • telemetry (tracing)    • plugins (discovery)                              │
-  └───────────────────────────────────────┬───────────────────────────────────────┘
-                                          ▲
-                                          │ Implements Traits / Contracts (Inward)
-  ┌───────────────────────────────────────┴───────────────────────────────────────┐
-  │ Layer 5: Infrastructure Adapters (infrastructure/*)                           │
-  │   • storage-maildir (POSIX)• storage-sqlite (ACID)   • storage-postgres (SQL) │
-  │   • dns-hickory (async DNS resolver)                                          │
-  └───────────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    Internet["External Network (Internet, Clients, MTAs, DNS)"]
+    Internet -->|"Port 25 (Relay)"| L12
+    Internet -->|"Port 587/465 (Submission)"| L12
+    Internet -->|"Port 993 (IMAP) / 995 (POP3)"| L12
+
+    subgraph L12["Layer 1 & 2: Applications & Protocol Servers (apps/*, protocols/*)"]
+        direction LR
+        SMTPD["smtpd (RFC 5321, STARTTLS, AUTH)"]
+        IMAPD["imapd (RFC 9051, RFC 2177 IDLE)"]
+        POP3D["pop3d (RFC 1939)"]
+    end
+
+    subgraph L3["Layer 3: Mail Platform (mail/*)"]
+        direction LR
+        DOM["meghaduta-domain\n(Mail, Mailbox, Metadata, Delivery)"]
+        MIME["meghaduta-mime\n(RFC 2045-2049 Parser)"]
+        MBOX["meghaduta-mailbox\n(Folders & Quotas)"]
+        QUEUE["meghaduta-queue\n(Jobs & Leases)"]
+        DELIV["meghaduta-delivery\n(MX Relay & DSNs)"]
+        STOR["meghaduta-storage\n(Coordinator)"]
+        SRCH["meghaduta-search\n(Post-v0.1.0)"]
+    end
+
+    subgraph L4["Layer 4: Platform Kernel (kernel/* - Domain-Agnostic)"]
+        direction LR
+        LIFE["lifecycle (FSM)"]
+        CFG["config (TOML v1)"]
+        EVT["events (Bus)"]
+        SCHED["scheduler (Executor)"]
+        NET["networking (TLS/TCP)"]
+        SEC["security (Crypto)"]
+        TEL["telemetry (Tracing)"]
+        PLG["plugins (SPI)"]
+    end
+
+    subgraph L5["Layer 5: Infrastructure Adapters (infrastructure/*)"]
+        direction LR
+        MAILDIR["storage-maildir (POSIX)"]
+        SQLITE["storage-sqlite (v0.2.0)"]
+        PG["storage-postgres (v0.3.0+)"]
+        DNS["dns-hickory (Async DNS)"]
+    end
+
+    L12 -->|"Mail Entity / Protocol Commands"| L3
+    L3 -->|"Runtime Services & Contracts"| L4
+    L5 -.->|"Implements Traits Inward"| L3
+    L5 -.->|"Implements SPIs Inward"| L4
 ```
 
 ---
@@ -82,12 +92,17 @@ Documentation is organized into a **5-document single-question hierarchy**, supp
 
 ### Governance & Standards References
 
-- **[`docs/INDEX.md`](docs/INDEX.md):** Master reading paths, document responsibilities, and protocol-to-document cross-reference table.
-- **[`GLOSSARY.md`](GLOSSARY.md):** Canonical Ubiquitous Language (60+ normative terms in alphabetical order) and RFC index.
+- **[`docs/INDEX.md`](docs/INDEX.md):** Master documentation map, deep-dive textbook chapters, hands-on labs, and single-source references.
+- **[`docs/00_start_here/quickstart.md`](docs/00_start_here/quickstart.md):** Run all 4 daemons locally in 10 minutes with [`config.example.toml`](config.example.toml).
+- **[`docs/00_start_here/reading_tracks.md`](docs/00_start_here/reading_tracks.md):** 4 guided learning paths (Email Internals, Systems, Rust Contributor, Quick Reference).
+- **[`docs/deep_dives/`](docs/INDEX.md#deep-dive-textbook-chapters-docsdeep_dives):** 8 comprehensive self-contained technical manuals (RFC 5322/SMTP, MIME/Base64/QP, SPF/DKIM/DMARC/ARC, IMAP4rev2/POP3/DSN, POSIX durability, Tokio/TLS/DNSSEC/Crypto, Rust code walkthroughs, Wire-Trace Cookbook).
+- **[`docs/labs/`](docs/INDEX.md#hands-on-labs-docslabs):** 5 hands-on self-study labs.
+- **[`docs/reference/`](docs/INDEX.md#single-source-reference-tables-docsreference):** RFC digest, protocol status codes, and config/CLI reference.
+- **[`GLOSSARY.md`](GLOSSARY.md):** Canonical Ubiquitous Language (58 normative terms in alphabetical order) and RFC index.
 - **[`CONTRIBUTING.md`](CONTRIBUTING.md):** Contributor pre-code checklist, code style, testing requirements, and PR workflow.
 - **[`SECURITY.md`](SECURITY.md):** Security policies, platform security vs email authentication, and parser guardrails.
 - **[`CHANGELOG.md`](CHANGELOG.md):** SemVer release history adhering to Keep a Changelog.
-- **[`docs/adr/`](docs/adr/):** Architectural Decision Records (ADR-001 through ADR-014).
+- **[`docs/adr/`](docs/adr/):** Architectural Decision Records (ADR-001 through ADR-016).
 
 ---
 
@@ -95,18 +110,16 @@ Documentation is organized into a **5-document single-question hierarchy**, supp
 
 For all contributors and students, follow the canonical sequence:
 
-```text
-1. 01 Understanding Email
-          ↓
-2. 02 History of Email Protocols
-          ↓
-3. 03 System Architecture (25 Canonical Sections)
-          ↓
-4. 04 Crate Architecture & Contracts
-          ↓
-5. 05 Implementation Guide & Roadmap
-          ↓
-6. Architectural Decision Records (docs/adr/)
+```mermaid
+flowchart TD
+    R1["1. 01 Understanding Email"]
+    R2["2. 02 History of Email Protocols"]
+    R3["3. 03 System Architecture (25 Sections)"]
+    R4["4. 04 Crate Architecture & Contracts"]
+    R5["5. 05 Implementation Guide & Roadmap"]
+    R6["6. Architectural Decision Records (docs/adr/)"]
+
+    R1 --> R2 --> R3 --> R4 --> R5 --> R6
 ```
 
 ---
@@ -144,7 +157,7 @@ Business logic resides in the corresponding platform crates (`meghaduta-mailbox`
 
 ## Workspace Layout (27 Crates)
 
-> **Implementation Note:** The documentation defines a 27-crate target workspace. The actual Cargo workspace and crate dependency graph will be verified during implementation.
+> **Implementation Note:** All 27 workspace crates are scaffolded across the five layers and verified against the Cargo dependency graph.
 
 MeghaDūta is organized as a Cargo multi-crate workspace across five directories:
 
@@ -158,7 +171,7 @@ meghaduta/
 │     ├── meghaduta-scheduler/              Sequential executor (v0.1.0) & DAG engine
 │     ├── meghaduta-networking/             TCP listener abstraction, connection limits & TLS
 │     ├── meghaduta-security/               Platform security: crypto policy, secrets & zeroization
-│     ├── meghaduta-telemetry/              Structured tracing & OpenTelemetry metric export
+│     ├── meghaduta-telemetry/              Structured tracing & span context propagation
 │     └── meghaduta-plugins/                Dynamic capability discovery & SPI registry
 ├── mail/                                   (Layer 3: Mail Platform Crates - 7 Crates)
 │     ├── meghaduta-domain/                 Canonical entity models, Value Objects, Repository traits
@@ -189,32 +202,26 @@ meghaduta/
 
 ## Implementation Status & Roadmap
 
-**Current Status:** Pre-implementation design phase (`v0.1.0-alpha`). Documentation, architectural contracts, and test specifications are fully aligned.
+**Current Status:** `v0.1.0` implemented and hardened across all 27 workspace crates (see [`CHANGELOG.md`](CHANGELOG.md) and [`docs/05_implementation.md §6`](docs/05_implementation.md)).
 
 ### Canonical 10-Step MVP Implementation Order
 
 The authoritative build order for the v0.1.0 MVP is:
 
-```text
-1. Workspace Setup
-      ↓
-2. Platform Kernel (lifecycle, config, events, telemetry, networking, security)
-      ↓
-3. Domain (meghaduta-domain: Mail, Mailbox, Metadata, Delivery models & traits)
-      ↓
-4. MIME Engine (meghaduta-mime: RFC 5322/2045 streaming parser)
-      ↓
-5. Maildir Storage (meghaduta-storage-maildir: POSIX atomic persistence)
-      ↓
-6. Minimal Queue & Scheduler (meghaduta-queue, meghaduta-scheduler: sequential pipeline)
-      ↓
-7. SMTP Ingress (meghaduta-smtp: RFC 5321 relay & submission)
-      ↓
-8. IMAP Server (meghaduta-imap: RFC 3501/9051 mailbox sync & IDLE)
-      ↓
-9. Delivery Subsystem (meghaduta-delivery: outbound MX transport & DSNs)
-      ↓
-10. POP3 Server (meghaduta-pop3: RFC 1939 download and delete)
+```mermaid
+flowchart TD
+    S1["1. Workspace Setup"]
+    S2["2. Platform Kernel (lifecycle, config, events, telemetry, networking, security)"]
+    S3["3. Domain (meghaduta-domain: models & port traits)"]
+    S4["4. MIME Engine (meghaduta-mime: RFC 5322/2045 parser)"]
+    S5["5. Maildir Storage (meghaduta-storage-maildir: atomic POSIX persistence)"]
+    S6["6. Minimal Queue & Scheduler (meghaduta-queue, meghaduta-scheduler)"]
+    S7["7. SMTP Ingress (meghaduta-smtp: RFC 5321 relay & submission)"]
+    S8["8. IMAP Server (meghaduta-imap: RFC 9051 sync & IDLE)"]
+    S9["9. Delivery Subsystem (meghaduta-delivery: outbound MX & DSNs)"]
+    S10["10. POP3 Server (meghaduta-pop3: RFC 1939)"]
+
+    S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7 --> S8 --> S9 --> S10
 ```
 
 Search, DAG scheduling, dynamic plugins, and distributed databases are post-v0.1.0 evolutionary milestones.
@@ -238,7 +245,7 @@ MeghaDūta enforces 5 automated CI quality gates on all pull requests:
 
 ```bash
 # 1. Format verification
-cargo fmt --workspace --check
+cargo fmt --all -- --check
 
 # 2. Strict static analysis (zero warnings allowed)
 cargo clippy --workspace --all-targets -- -D warnings

@@ -23,16 +23,16 @@ This monolithic approach introduces critical architectural failure modes:
 
 **Reject the monolithic aggregate anti-pattern. Decouple email state into five independent, distinct lifecycles governed by dedicated repository contracts:**
 
-```
-+-------------------------------------------------------------------------+
-| FIVE DECOUPLED DOMAIN LIFECYCLES                                        |
-|                                                                         |
-|  1. Mail: Immutable message content and transport envelope.            |
-|  2. Mailbox: User-visible organization and mutable flag state.          |
-|  3. Metadata: Derived analytical state produced by pipeline processing. |
-|  4. Delivery: Outbound transmission lifecycle and retry schedules.      |
-|  5. Search: Rebuildable derived index projection.                       |
-+-------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    subgraph Lifecycles["FIVE DECOUPLED DOMAIN LIFECYCLES"]
+        direction TB
+        L1["1. Mail - Immutable message content & envelope"]
+        L2["2. Mailbox - User folders & mutable flags"]
+        L3["3. Metadata - Derived analytical state"]
+        L4["4. Delivery - Outbound transmission & retries"]
+        L5["5. Search - Rebuildable derived projection"]
+    end
 ```
 
 1. **`Mail` (Immutable Message Content):** Represents the exact bytes accepted from the wire. Once committed to `MailRepository`, message payloads and envelopes are strictly read-only.

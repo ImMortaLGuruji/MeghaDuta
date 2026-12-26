@@ -56,6 +56,47 @@ impl Hostname {
         Ok(Self(trimmed.to_ascii_lowercase()))
     }
 
+    /// Parses and validates a DNS name permitting leading `_` service labels
+    /// (required for `_dmarc.<domain>` and `<selector>._domainkey.<domain>` TXT queries).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidHostname`] if empty, longer than 253 octets,
+    /// or containing invalid label characters.
+    pub fn parse_dns_record_name(raw: &str) -> Result<Self, DomainError> {
+        let trimmed = raw.strip_suffix('.').unwrap_or(raw);
+        if trimmed.is_empty() || trimmed.len() > MAX_DOMAIN_LEN {
+            return Err(DomainError::InvalidHostname {
+                input: raw.to_string(),
+                reason: "DNS record name length must be 1..=253 octets",
+            });
+        }
+        for label in trimmed.split('.') {
+            if label.is_empty() || label.len() > 63 {
+                return Err(DomainError::InvalidHostname {
+                    input: raw.to_string(),
+                    reason: "each DNS label must be 1..=63 octets",
+                });
+            }
+            if label.starts_with('-') || label.ends_with('-') {
+                return Err(DomainError::InvalidHostname {
+                    input: raw.to_string(),
+                    reason: "DNS labels must not start or end with '-'",
+                });
+            }
+            if !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Err(DomainError::InvalidHostname {
+                    input: raw.to_string(),
+                    reason: "DNS record labels may only contain ASCII alphanumeric, '-', or '_'",
+                });
+            }
+        }
+        Ok(Self(trimmed.to_ascii_lowercase()))
+    }
+
     /// Returns the normalized lowercase hostname string.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -105,6 +146,15 @@ impl EmailAddress {
             return Err(DomainError::InvalidEmailAddress {
                 input: raw.to_string(),
                 reason: "local-part must not have leading, trailing, or consecutive dots",
+            });
+        }
+        if local
+            .bytes()
+            .any(|b| matches!(b, b'@' | b'<' | b'>' | b'/' | b'\\' | b'"' | b',' | b';'))
+        {
+            return Err(DomainError::InvalidEmailAddress {
+                input: raw.to_string(),
+                reason: "local-part contains prohibited delimiter or path character",
             });
         }
         let domain = Hostname::parse(domain_raw).map_err(|_| DomainError::InvalidEmailAddress {
