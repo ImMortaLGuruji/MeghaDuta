@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use meghaduta_domain::{Delivery, DeliveryId, DeliveryRepository, DeliveryStatus, DomainError};
+use time::OffsetDateTime;
 use tokio::fs;
 use tokio::sync::Mutex;
 
@@ -70,7 +70,7 @@ impl DeliveryRepository for FilesystemDeliveryRepository {
             return Ok(Vec::new());
         }
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut due = Vec::new();
         let mut rd = fs::read_dir(&self.delivery_dir).await.map_err(io_err)?;
 

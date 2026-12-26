@@ -18,7 +18,7 @@ See `src/` for full rustdoc documentation and the companion guide: [docs/adr/ADR
 
 ## Dependencies
 
-- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `tokio`, `uuid`, `chrono`, `async-trait`
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `tokio`, `uuid`, `time`, `async-trait`
 - **MUST NOT depend on:** `mail/*`, `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---

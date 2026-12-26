@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chrono::Utc;
 use meghaduta_domain::DomainError;
+use time::OffsetDateTime;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 
@@ -31,9 +31,9 @@ pub(crate) fn validate_user_segment(user: &str) -> Result<(), DomainError> {
 /// Generates a unique Maildir-style filename:
 /// `<timestamp>.M<us>P<pid>_<seq>.<hostname>`.
 pub(crate) fn unique_maildir_filename(hostname: &str) -> String {
-    let now = Utc::now();
-    let secs = now.timestamp();
-    let micros = now.timestamp_subsec_micros();
+    let now = OffsetDateTime::now_utc();
+    let secs = now.unix_timestamp();
+    let micros = now.microsecond();
     let pid = std::process::id();
     let seq = SEQ_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{secs}.M{micros:06}P{pid}_{seq}.{hostname}")

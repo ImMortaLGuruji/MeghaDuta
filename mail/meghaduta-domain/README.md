@@ -18,7 +18,7 @@ See `src/` for full rustdoc documentation and the companion guide: [docs/deep_di
 
 ## Dependencies
 
-- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `async-trait`, `bytes`, `serde`, `uuid`, `chrono`, `meghaduta-events`
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `async-trait`, `bytes`, `serde`, `uuid`, `time`, `meghaduta-events`
 - **MUST NOT depend on:** `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---

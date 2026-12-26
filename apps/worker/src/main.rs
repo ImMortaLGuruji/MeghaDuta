@@ -227,7 +227,10 @@ async fn main() -> anyhow::Result<()> {
     let queue_storage: Arc<dyn QueueStorage> =
         Arc::new(FilesystemQueueStorage::new(cfg.storage.spool_dir.clone()));
     let queue_svc = QueueService::new(queue_storage);
-    let dns: Arc<dyn DnsResolver> = Arc::new(HickoryDnsResolver::new());
+    let dns: Arc<dyn DnsResolver> = Arc::new(
+        HickoryDnsResolver::try_new(meghaduta_dns_hickory::DEFAULT_DNS_TIMEOUT)
+            .context("failed to initialize DNS resolver")?,
+    );
 
     let mut pipeline: SequentialExecutor<Mail, &'static str> = SequentialExecutor::new();
     pipeline.register(Arc::new(MimeParseTask {

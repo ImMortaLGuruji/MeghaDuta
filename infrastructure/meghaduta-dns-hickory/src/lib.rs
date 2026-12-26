@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use hickory_resolver::config::{ResolverConfig, ResolverOpts};
-use hickory_resolver::TokioAsyncResolver;
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
+use hickory_resolver::net::{DnsError as HickoryDnsError, NetError};
+use hickory_resolver::proto::rr::RData;
+use hickory_resolver::{Resolver, TokioResolver};
 use meghaduta_domain::{DnsResolver, DomainError, Hostname, MxRecord};
 use tokio::time::timeout;
 
@@ -111,35 +114,40 @@ impl SpfLookupBudget {
 /// Asynchronous [`DnsResolver`] implementation backed by `hickory-resolver`.
 #[derive(Clone)]
 pub struct HickoryDnsResolver {
-    resolver: TokioAsyncResolver,
+    resolver: TokioResolver,
     query_timeout: Duration,
 }
 
 impl HickoryDnsResolver {
     /// Creates a new [`HickoryDnsResolver`] using `ResolverConfig::default()`
-    /// with [`DEFAULT_DNS_TIMEOUT`] and DNSSEC validation enabled.
-    #[must_use]
-    pub fn new() -> Self {
+    /// with the given `query_timeout` and DNSSEC validation enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DnsError::Resolve`] if the resolver cannot be constructed.
+    pub fn try_new(query_timeout: Duration) -> Result<Self, DnsError> {
         let mut opts = ResolverOpts::default();
         opts.validate = true;
-        Self {
-            resolver: TokioAsyncResolver::tokio(ResolverConfig::default(), opts),
-            query_timeout: DEFAULT_DNS_TIMEOUT,
-        }
+        let resolver = Resolver::builder_with_config(
+            ResolverConfig::default(),
+            TokioRuntimeProvider::default(),
+        )
+        .with_options(opts)
+        .build()
+        .map_err(|err| DnsError::Resolve(err.to_string()))?;
+        Ok(Self {
+            resolver,
+            query_timeout,
+        })
     }
 
-    /// Creates a [`HickoryDnsResolver`] with an explicit query timeout.
-    #[must_use]
-    pub fn with_timeout(query_timeout: Duration) -> Self {
-        let mut instance = Self::new();
-        instance.query_timeout = query_timeout;
-        instance
-    }
-}
-
-impl Default for HickoryDnsResolver {
-    fn default() -> Self {
-        Self::new()
+    /// Creates a [`HickoryDnsResolver`] with [`DEFAULT_DNS_TIMEOUT`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DnsError::Resolve`] if the resolver cannot be constructed.
+    pub fn with_timeout(query_timeout: Duration) -> Result<Self, DnsError> {
+        Self::try_new(query_timeout)
     }
 }
 
@@ -151,31 +159,29 @@ impl DnsResolver for HickoryDnsResolver {
             .map_err(|_| DnsError::Timeout(self.query_timeout))?
         {
             Ok(res) => res,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    hickory_resolver::error::ResolveErrorKind::NoRecordsFound { .. }
-                ) =>
-            {
+            Err(NetError::Dns(HickoryDnsError::NoRecordsFound(_))) => {
                 // RFC 5321 §5.1: empty MX result signals implicit fallback to A/AAAA.
                 return Ok(Vec::new());
             }
             Err(err) => {
+                let retryable = !matches!(err, NetError::Dns(HickoryDnsError::DnssecBogus));
                 return Err(DomainError::Dns {
-                    retryable: true,
+                    retryable,
                     message: format!("MX lookup failed for {domain}: {err}"),
                 });
             }
         };
 
         let mut records = Vec::new();
-        for mx in lookup.iter() {
-            let raw_host = mx.exchange().to_utf8();
-            if let Ok(exchange) = Hostname::parse(&raw_host) {
-                records.push(MxRecord {
-                    preference: mx.preference(),
-                    exchange,
-                });
+        for record in lookup.answers() {
+            if let RData::MX(mx) = &record.data {
+                let raw_host = mx.exchange.to_utf8();
+                if let Ok(exchange) = Hostname::parse(&raw_host) {
+                    records.push(MxRecord {
+                        preference: mx.preference,
+                        exchange,
+                    });
+                }
             }
         }
         records.sort_by_key(|r| r.preference);
@@ -191,31 +197,29 @@ impl DnsResolver for HickoryDnsResolver {
         .map_err(|_| DnsError::Timeout(self.query_timeout))?
         {
             Ok(res) => res,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    hickory_resolver::error::ResolveErrorKind::NoRecordsFound { .. }
-                ) =>
-            {
+            Err(NetError::Dns(HickoryDnsError::NoRecordsFound(_))) => {
                 // Absence of TXT record yields empty set (AuthVerdict::None), not TempError.
                 return Ok(Vec::new());
             }
             Err(err) => {
+                let retryable = !matches!(err, NetError::Dns(HickoryDnsError::DnssecBogus));
                 return Err(DomainError::Dns {
-                    retryable: true,
+                    retryable,
                     message: format!("TXT lookup failed for {domain}: {err}"),
                 });
             }
         };
 
         let mut out = Vec::new();
-        for txt in lookup.iter() {
-            let combined: String = txt
-                .txt_data()
-                .iter()
-                .filter_map(|chunk| std::str::from_utf8(chunk).ok())
-                .collect();
-            out.push(combined);
+        for record in lookup.answers() {
+            if let RData::TXT(txt) = &record.data {
+                let combined: String = txt
+                    .txt_data
+                    .iter()
+                    .filter_map(|chunk| std::str::from_utf8(chunk).ok())
+                    .collect();
+                out.push(combined);
+            }
         }
         Ok(out)
     }
@@ -226,17 +230,13 @@ impl DnsResolver for HickoryDnsResolver {
             .map_err(|_| DnsError::Timeout(self.query_timeout))?
         {
             Ok(res) => res,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    hickory_resolver::error::ResolveErrorKind::NoRecordsFound { .. }
-                ) =>
-            {
+            Err(NetError::Dns(HickoryDnsError::NoRecordsFound(_))) => {
                 return Ok(Vec::new());
             }
             Err(err) => {
+                let retryable = !matches!(err, NetError::Dns(HickoryDnsError::DnssecBogus));
                 return Err(DomainError::Dns {
-                    retryable: true,
+                    retryable,
                     message: format!("A/AAAA lookup failed for {host}: {err}"),
                 });
             }

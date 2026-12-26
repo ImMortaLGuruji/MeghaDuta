@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use meghaduta_queue::{JobId, JobStatus, ProcessingJob, QueueError, QueueStorage};
+use time::OffsetDateTime;
 use tokio::fs;
 use tokio::sync::Mutex;
 
@@ -76,7 +76,7 @@ impl QueueStorage for FilesystemQueueStorage {
             return Ok(None);
         }
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut candidates: Vec<ProcessingJob> = Vec::new();
         let mut rd = fs::read_dir(&self.queue_dir)
             .await
@@ -112,8 +112,8 @@ impl QueueStorage for FilesystemQueueStorage {
             return Ok(None);
         };
 
-        let lease_delta = chrono::Duration::from_std(lease_duration)
-            .unwrap_or_else(|_| chrono::Duration::seconds(30));
+        let lease_delta = time::Duration::try_from(lease_duration)
+            .unwrap_or_else(|_| time::Duration::seconds(30));
         chosen.attempts += 1;
         chosen.updated_at = now;
         chosen.status = JobStatus::Leased {
@@ -130,7 +130,7 @@ impl QueueStorage for FilesystemQueueStorage {
         let mut job = self.load_unlocked(job_id).await?;
         verify_lease(&job, worker_id)?;
         job.status = JobStatus::Completed;
-        job.updated_at = Utc::now();
+        job.updated_at = OffsetDateTime::now_utc();
         self.write_job(&job).await
     }
 
@@ -144,13 +144,13 @@ impl QueueStorage for FilesystemQueueStorage {
         let _guard = self.lock.lock().await;
         let mut job = self.load_unlocked(job_id).await?;
         verify_lease(&job, worker_id)?;
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         job.updated_at = now;
         if job.attempts >= job.max_attempts {
             job.status = JobStatus::DeadLetter { reason };
         } else {
-            let delta = chrono::Duration::from_std(backoff)
-                .unwrap_or_else(|_| chrono::Duration::seconds(60));
+            let delta =
+                time::Duration::try_from(backoff).unwrap_or_else(|_| time::Duration::seconds(60));
             job.status = JobStatus::Deferred {
                 next_attempt_at: now + delta,
                 last_error: reason,
@@ -169,7 +169,7 @@ impl QueueStorage for FilesystemQueueStorage {
         let mut job = self.load_unlocked(job_id).await?;
         verify_lease(&job, worker_id)?;
         job.status = JobStatus::DeadLetter { reason };
-        job.updated_at = Utc::now();
+        job.updated_at = OffsetDateTime::now_utc();
         self.write_job(&job).await
     }
 
@@ -199,7 +199,7 @@ impl FilesystemQueueStorage {
 }
 
 fn verify_lease(job: &ProcessingJob, worker_id: &str) -> Result<(), QueueError> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     match &job.status {
         JobStatus::Leased {
             worker_id: holder,

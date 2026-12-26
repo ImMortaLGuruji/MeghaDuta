@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 use crate::{FolderId, MailId, Uid, UidValidity};
 
@@ -71,7 +71,8 @@ pub struct MessageReference {
     /// Optional user labels.
     pub labels: Vec<String>,
     /// Timestamp when the reference was placed in the folder.
-    pub received_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub received_at: OffsetDateTime,
 }
 
 /// Summary metadata for a mailbox folder.

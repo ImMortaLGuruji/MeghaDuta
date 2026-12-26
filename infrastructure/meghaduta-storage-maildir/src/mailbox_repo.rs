@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use chrono::Utc;
 use meghaduta_domain::{
     DomainError, Flag, FlagSet, FolderId, FolderInfo, MailId, MailboxRepository, MessageReference,
     Uid, UidValidity,
 };
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use tokio::fs;
 use tokio::sync::Mutex;
 
@@ -202,7 +202,7 @@ impl MailboxRepository for MaildirMailboxRepository {
             folder: folder.clone(),
             flags: flags.clone(),
             labels: Vec::new(),
-            received_at: Utc::now(),
+            received_at: OffsetDateTime::now_utc(),
         };
         list.entries.push(reference.clone());
         Self::write_uidlist(&dir, &list).await?;

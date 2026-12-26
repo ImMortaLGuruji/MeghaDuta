@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 use crate::{DeliveryId, EmailAddress, Hostname, MailId};
 
@@ -73,7 +73,8 @@ pub struct Delivery {
     /// Number of transmission attempts executed so far.
     pub attempts: u32,
     /// Earliest UTC timestamp for the next attempt.
-    pub next_attempt_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub next_attempt_at: OffsetDateTime,
     /// Retry backoff configuration.
     pub retry_schedule: RetryPolicy,
     /// Last SMTP reply line received from the remote MTA.
@@ -91,7 +92,7 @@ impl Delivery {
             destination_mx: None,
             status: DeliveryStatus::Queued,
             attempts: 0,
-            next_attempt_at: Utc::now(),
+            next_attempt_at: OffsetDateTime::now_utc(),
             retry_schedule,
             last_smtp_response: None,
         }

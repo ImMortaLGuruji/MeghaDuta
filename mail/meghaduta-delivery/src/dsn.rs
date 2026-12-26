@@ -46,7 +46,9 @@ impl DsnGenerator {
             1,
         )?;
 
-        let date = chrono::Utc::now().to_rfc2822();
+        let date = time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc2822)
+            .unwrap_or_else(|_| "Thu, 01 Jan 1970 00:00:00 +0000".to_string());
         let msg_id = uuid::Uuid::now_v7();
         let boundary = format!("----=_DSN_{msg_id}");
         let status_code = extract_enhanced_status(reason).unwrap_or("5.0.0");

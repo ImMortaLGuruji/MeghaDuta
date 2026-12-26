@@ -18,7 +18,7 @@ See `src/` for full rustdoc documentation and the companion guide: [docs/deep_di
 
 ## Dependencies
 
-- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `async-trait`, `tokio`, `bytes`, `chrono`, `tracing`, `uuid`, `meghaduta-domain`, `meghaduta-networking`
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `async-trait`, `tokio`, `bytes`, `time`, `tracing`, `uuid`, `meghaduta-domain`, `meghaduta-networking`
 - **MUST NOT depend on:** `meghaduta-queue`, `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---

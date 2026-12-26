@@ -135,7 +135,7 @@ MeghaDūta targets POSIX-compliant operating systems (Linux, macOS, BSD). Window
 
 ### 4.2 Toolchain
 
-- **Language:** Rust 1.80+ (Stable Edition 2021).
+- **Language:** Rust 1.88+ (Stable Edition 2021).
 - **Asynchronous Runtime:** Tokio 1.x (multi-threaded work-stealing scheduler).
 
 ### 4.3 Hardware Ceilings (v0.1.0 Educational Baseline)

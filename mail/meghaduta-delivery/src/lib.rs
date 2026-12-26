@@ -14,10 +14,10 @@ pub mod ssrf;
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use meghaduta_domain::{
     Delivery, DeliveryRepository, DeliveryStatus, Hostname, MailRepository, ReversePath,
 };
+use time::OffsetDateTime;
 
 pub use dsn::DsnGenerator;
 pub use error::DeliveryError;
@@ -150,9 +150,9 @@ impl DeliveryService {
         }
         let backoff = record.retry_schedule.backoff_for_attempt(record.attempts);
         let delta =
-            chrono::Duration::from_std(backoff).unwrap_or_else(|_| chrono::Duration::seconds(60));
+            time::Duration::try_from(backoff).unwrap_or_else(|_| time::Duration::seconds(60));
         record.status = DeliveryStatus::TransientFailure;
-        record.next_attempt_at = Utc::now() + delta;
+        record.next_attempt_at = OffsetDateTime::now_utc() + delta;
         record.last_smtp_response = Some(reason);
         self.delivery_repo.save(record).await?;
         Ok(())

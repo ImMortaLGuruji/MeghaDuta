@@ -24,4 +24,4 @@ meghaduta-security = { workspace = true }
 [dev-dependencies]
 uuid = { workspace = true }
 async-trait = { workspace = true }
-chrono = { workspace = true }
+time = { workspace = true }

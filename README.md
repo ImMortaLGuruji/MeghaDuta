@@ -1,7 +1,7 @@
 # MeghaDūta
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Rust: 1.80+](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](https://www.rust-lang.org)
+[![Rust: 1.88+](https://img.shields.io/badge/Rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 [![Architecture: 5-Layer Dependency](https://img.shields.io/badge/Architecture-5--Layer%20Dependency-emerald.svg)](docs/03_architecture.md)
 [![Standards: RFC-Informed](https://img.shields.io/badge/Standards-RFC--Informed-purple.svg)](docs/01_understanding_email.md)
 [![Version: 0.1.0](https://img.shields.io/badge/Version-0.1.0-informational.svg)](CHANGELOG.md)

@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use meghaduta_domain::{DomainError, MailId};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Errors returned by queue scheduling and storage operations.
@@ -105,14 +105,16 @@ pub enum JobStatus {
         /// Identifier of the worker holding the lease.
         worker_id: String,
         /// UTC timestamp when the lease expires and becomes reclaimable.
-        lease_expires_at: DateTime<Utc>,
+        #[serde(with = "time::serde::rfc3339")]
+        lease_expires_at: OffsetDateTime,
     },
     /// Completed successfully.
     Completed,
     /// Deferred after a transient failure; eligible again at `next_attempt_at`.
     Deferred {
         /// Earliest UTC timestamp for retry.
-        next_attempt_at: DateTime<Utc>,
+        #[serde(with = "time::serde::rfc3339")]
+        next_attempt_at: OffsetDateTime,
         /// Last recorded failure reason.
         last_error: String,
     },
@@ -139,16 +141,18 @@ pub struct ProcessingJob {
     /// Current lifecycle state.
     pub status: JobStatus,
     /// UTC creation timestamp.
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
     /// UTC last-updated timestamp.
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl ProcessingJob {
     /// Creates a new [`ProcessingJob`] in [`JobStatus::Pending`] state.
     #[must_use]
     pub fn new(mail_id: MailId, priority: u8, max_attempts: u32) -> Self {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         Self {
             job_id: JobId::new(),
             mail_id,
@@ -164,7 +168,7 @@ impl ProcessingJob {
     /// Returns `true` if the job is eligible to be claimed at `now`
     /// (pending, due deferred, or expired lease).
     #[must_use]
-    pub fn is_claimable_at(&self, now: DateTime<Utc>) -> bool {
+    pub fn is_claimable_at(&self, now: OffsetDateTime) -> bool {
         match &self.status {
             JobStatus::Pending => true,
             JobStatus::Deferred {
@@ -298,18 +302,18 @@ mod tests {
 
     #[test]
     fn processing_job_claimability_respects_status_and_leases() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut job = ProcessingJob::new(MailId::new(), 1, 3);
         assert!(job.is_claimable_at(now));
 
         job.status = JobStatus::Leased {
             worker_id: "w1".to_string(),
-            lease_expires_at: now + chrono::Duration::seconds(30),
+            lease_expires_at: now + time::Duration::seconds(30),
         };
         assert!(!job.is_claimable_at(now));
-        assert!(job.is_claimable_at(now + chrono::Duration::seconds(31)));
+        assert!(job.is_claimable_at(now + time::Duration::seconds(31)));
 
         job.status = JobStatus::Completed;
-        assert!(!job.is_claimable_at(now + chrono::Duration::seconds(100)));
+        assert!(!job.is_claimable_at(now + time::Duration::seconds(100)));
     }
 }

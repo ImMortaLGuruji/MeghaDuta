@@ -1,7 +1,7 @@
 //! Derived analytical metadata lifecycle types (SPF, DKIM, DMARC, spam scores).
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 use crate::MailId;
 
@@ -40,7 +40,8 @@ pub struct MailMetadata {
     /// Optional detected language tag (BCP 47).
     pub language: Option<String>,
     /// Last metadata update timestamp.
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl MailMetadata {
@@ -54,7 +55,7 @@ impl MailMetadata {
             dmarc: None,
             spam_score: None,
             language: None,
-            updated_at: Utc::now(),
+            updated_at: OffsetDateTime::now_utc(),
         }
     }
 }

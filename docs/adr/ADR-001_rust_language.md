@@ -23,7 +23,7 @@ A programming language must be chosen that provides the performance and low-leve
 
 ## Decision
 
-**Adopt Rust (Edition 2021, 1.80+) as the universal implementation language across the entire MeghaDūta workspace.**
+**Adopt Rust (Edition 2021, 1.88+) as the universal implementation language across the entire MeghaDūta workspace.**
 
 ---
 

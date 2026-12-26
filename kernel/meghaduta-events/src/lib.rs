@@ -8,7 +8,7 @@
 use std::fmt::Debug;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
@@ -46,7 +46,7 @@ pub struct DomainEvent<T> {
     /// Identifier of the direct parent event that caused this event.
     pub causation_id: Uuid,
     /// UTC timestamp when the fact occurred.
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: OffsetDateTime,
     /// Immutable domain fact payload.
     pub payload: T,
 }
@@ -61,7 +61,7 @@ impl<T> DomainEvent<T> {
             trace_id,
             correlation_id,
             causation_id: event_id,
-            timestamp: Utc::now(),
+            timestamp: OffsetDateTime::now_utc(),
             payload,
         }
     }
@@ -75,7 +75,7 @@ impl<T> DomainEvent<T> {
             trace_id: parent.trace_id,
             correlation_id: parent.correlation_id,
             causation_id: parent.event_id,
-            timestamp: Utc::now(),
+            timestamp: OffsetDateTime::now_utc(),
             payload,
         }
     }

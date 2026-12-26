@@ -112,7 +112,7 @@ flowchart LR
 
 - **Responsibilities:** Provides in-process asynchronous publish-subscribe dispatch for immutable domain events (`DomainEvent<T>`); preserves causal tracing IDs across handlers.
 - **Non-responsibilities:** Does NOT persist domain events to disk; does NOT provide external message broker bridging (Kafka/RabbitMQ); does NOT claim distributed or exactly-once delivery guarantees.
-- **Dependencies:** Depends on `tokio::sync::broadcast`, `uuid`, and `chrono`. MUST NOT depend on Mail Platform or Protocol crates.
+- **Dependencies:** Depends on `tokio::sync::broadcast`, `uuid`, and `time`. MUST NOT depend on Mail Platform or Protocol crates.
 - **Invariants (RFC 2119):**
   - Domain events MUST be immutable facts representing past occurrences.
   - Every event MUST carry `event_id`, `correlation_id`, `causation_id`, and `timestamp`.
@@ -205,7 +205,7 @@ flowchart LR
 
 - **Responsibilities:** Encapsulates the canonical `Mail` entity (`MailId`, `Envelope`, `Message`), the five distinct lifecycles (`Mail`, `Mailbox`, `Metadata`, `Delivery`, `Search`), `MessageReference` pointing to `MailId`, value objects (`EmailAddress`, `ReversePath`, `ForwardPath`), repository port traits (`MailRepository`, `MailboxRepository`, `MetadataRepository`, `DeliveryRepository`), and the `MailProcessor` trait. All four persistence repository ports are defined in and owned by `meghaduta-domain`.
 - **Non-responsibilities:** Does NOT perform physical disk I/O, SQL queries, network socket reading, or MIME byte streaming.
-- **Dependencies:** Depends exclusively on `meghaduta-events` (plus `thiserror`, `async-trait`, `bytes`, `serde`, `uuid`, `chrono`). MUST NOT depend on Protocol (Layer 2), Infrastructure (Layer 5), or Application (Layer 1) crates.
+- **Dependencies:** Depends exclusively on `meghaduta-events` (plus `thiserror`, `async-trait`, `bytes`, `serde`, `uuid`, `time`). MUST NOT depend on Protocol (Layer 2), Infrastructure (Layer 5), or Application (Layer 1) crates.
 - **Invariants (RFC 2119):**
   - Value objects MUST enforce "Parse, Don't Validate" at construction time.
   - Raw RFC 5322 message payload bytes MUST remain strictly immutable after acceptance.

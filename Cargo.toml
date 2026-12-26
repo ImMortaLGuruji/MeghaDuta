@@ -42,7 +42,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.88"
 license = "Apache-2.0"
 
 [workspace.lints.rust]
@@ -85,11 +85,11 @@ argon2 = { version = "0.5", default-features = false, features = ["std"] }
 
 # Identifiers, time & CLI
 uuid = { version = "1", default-features = false, features = ["v4", "v7", "serde", "std"] }
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+time = { version = "0.3", default-features = false, features = ["std", "formatting", "parsing", "serde-well-known"] }
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage"] }
 
 # DNS
-hickory-resolver = { version = "0.24", default-features = false, features = ["tokio-runtime", "dnssec-ring"] }
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio", "dnssec-ring"] }
 
 # Internal workspace crates - Layer 4: Platform Kernel
 meghaduta-lifecycle = { path = "kernel/meghaduta-lifecycle" }

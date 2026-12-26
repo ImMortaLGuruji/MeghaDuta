@@ -24,7 +24,6 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use bytes::Bytes;
-    use chrono::Utc;
     use meghaduta_domain::{
         DomainError, EmailAddress, Envelope, Flag, FlagSet, FolderId, FolderInfo, ForwardPath,
         Hostname, Mail, MailId, MailRepository, MailboxRepository, Message, MessageReference,
@@ -35,6 +34,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
     use std::time::Duration;
+    use time::OffsetDateTime;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::sync::Mutex;
 
@@ -115,7 +115,7 @@ mod tests {
                 folder: folder.clone(),
                 flags,
                 labels: vec![],
-                received_at: Utc::now(),
+                received_at: OffsetDateTime::now_utc(),
             };
             guard.push(r.clone());
             Ok(r)

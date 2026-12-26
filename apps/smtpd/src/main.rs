@@ -106,7 +106,10 @@ async fn main() -> anyhow::Result<()> {
         queue: QueueService::new(queue_storage),
     });
 
-    let dns: Arc<dyn DnsResolver> = Arc::new(HickoryDnsResolver::new());
+    let dns: Arc<dyn DnsResolver> = Arc::new(
+        HickoryDnsResolver::try_new(meghaduta_dns_hickory::DEFAULT_DNS_TIMEOUT)
+            .context("failed to initialize DNS resolver")?,
+    );
     // DmarcProcessor runs SPF and DKIM evaluation internally once per message, avoiding duplicate DNS lookups.
     let inband_processors: Vec<Arc<dyn MailProcessor>> = vec![Arc::new(DmarcProcessor::new(dns))];
 

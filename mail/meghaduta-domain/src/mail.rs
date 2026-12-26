@@ -1,8 +1,8 @@
 //! Canonical immutable `Mail`, `Envelope`, and `Message` domain entities.
 
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 use crate::{DomainError, ForwardPath, Hostname, MailId, ReversePath};
 
@@ -19,7 +19,8 @@ pub struct Envelope {
     /// Client domain announced in `EHLO`/`HELO`.
     pub ehlo_domain: Hostname,
     /// UTC timestamp when the transaction was accepted.
-    pub received_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub received_at: OffsetDateTime,
 }
 
 impl Envelope {
@@ -51,7 +52,7 @@ impl Envelope {
             reverse_path,
             forward_paths,
             ehlo_domain,
-            received_at: Utc::now(),
+            received_at: OffsetDateTime::now_utc(),
         })
     }
 }
