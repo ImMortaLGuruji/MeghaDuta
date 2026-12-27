@@ -4,7 +4,7 @@
 **Workspace path:** `apps/smtpd/`  
 **Status:** Implemented
 
-Composition root for the standalone SMTP relay (Port 25) and submission (Ports 587/465) daemon, wiring `DmarcProcessor`, `MaildirMailRepository`, `FilesystemQueueStorage`, and `HickoryDnsResolver`.
+Composition root for the standalone SMTP relay (Port 25) and submission (Ports 587/465) daemon, wiring `DmarcProcessor::with_verifier` (`RingDkimVerifier`), `MaildirMailRepository`, `FilesystemQueueStorage` / `SqliteQueueStorage`, and `HickoryDnsResolver`.
 
 ---
 
@@ -18,7 +18,7 @@ See `src/` for full rustdoc documentation and the companion guide: [docs/00_star
 
 ## Dependencies
 
-- **Runtime dependencies (from `Cargo.toml`):** `anyhow`, `async-trait`, `tokio`, `clap`, `tracing`, `meghaduta-config`, `meghaduta-telemetry`, `meghaduta-networking`, `meghaduta-security`, `meghaduta-domain`, `meghaduta-queue`, `meghaduta-smtp`, `meghaduta-storage-maildir`, `meghaduta-dns-hickory`
+- **Runtime dependencies (from `Cargo.toml`):** `anyhow`, `async-trait`, `tokio`, `clap`, `tracing`, `meghaduta-config`, `meghaduta-telemetry`, `meghaduta-networking`, `meghaduta-security`, `meghaduta-domain`, `meghaduta-queue`, `meghaduta-smtp`, `meghaduta-storage-maildir`, `meghaduta-storage-sqlite`, `meghaduta-dns-hickory`
 - **MUST NOT depend on:** library crates must never depend on `apps/*`
 
 ---
@@ -41,5 +41,5 @@ cargo test -p smtpd
 ## RFC & Architecture References
 
 - **RFCs:** RFC 5321, RFC 6409, RFC 3207, RFC 8314
-- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Full Crate Architecture:** [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

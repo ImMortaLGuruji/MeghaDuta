@@ -12,7 +12,7 @@ Logical IMAP folder hierarchy protecting mandatory `INBOX`, per-user `QuotaEnfor
 
 **Primary exports / interface:** `Mailbox`, `FolderHierarchy`, `QuotaPolicy`, `QuotaEnforcer`, `MailboxError`
 
-See `src/` for full rustdoc documentation and the companion guide: [docs/deep_dives/04_imap_pop3_and_dsn_deep_dive.md](../../docs/deep_dives/04_imap_pop3_and_dsn_deep_dive.md).
+See `src/` for full rustdoc documentation and the companion guide: [Ch 06 - IMAP4rev2, IDLE & POP3](../../docs/handbook/part2_protocols/ch06_imap_idle_and_pop3.md).
 
 ---
 
@@ -41,5 +41,5 @@ cargo test -p meghaduta-mailbox
 ## RFC & Architecture References
 
 - **RFCs:** RFC 9051
-- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Full Crate Architecture:** [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

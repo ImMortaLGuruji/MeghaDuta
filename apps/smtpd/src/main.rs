@@ -10,12 +10,15 @@ use async_trait::async_trait;
 use clap::Parser;
 use meghaduta_config::{load_config, ServerConfig};
 use meghaduta_dns_hickory::HickoryDnsResolver;
-use meghaduta_domain::{DmarcProcessor, DnsResolver, MailId, MailProcessor, MailRepository};
+use meghaduta_domain::{
+    DmarcProcessor, DnsResolver, MailId, MailProcessor, MailRepository, RingDkimVerifier,
+};
 use meghaduta_networking::{ConnectionLimiter, NetworkListener, TlsConfig};
 use meghaduta_queue::{QueueService, QueueStorage};
 use meghaduta_security::{AuthVerifier, CryptoPolicy, FileAuthVerifier};
 use meghaduta_smtp::{IngressNotifier, SmtpConfig, SmtpError, SmtpListenerMode, SmtpServer};
 use meghaduta_storage_maildir::{FilesystemQueueStorage, MaildirMailRepository};
+use meghaduta_storage_sqlite::{SqliteDatabase, SqliteQueueStorage};
 use meghaduta_telemetry::{init_telemetry, TelemetryConfig};
 
 /// Command-line arguments for `smtpd`.
@@ -100,8 +103,15 @@ async fn main() -> anyhow::Result<()> {
         cfg.storage.maildir_root.clone(),
         cfg.server.hostname.clone(),
     ));
-    let queue_storage: Arc<dyn QueueStorage> =
-        Arc::new(FilesystemQueueStorage::new(cfg.storage.spool_dir.clone()));
+    let queue_storage: Arc<dyn QueueStorage> = if cfg.storage.backend == "sqlite" {
+        let db_path = cfg.storage.effective_sqlite_path();
+        let db = SqliteDatabase::open(&db_path)
+            .with_context(|| format!("failed to open SQLite database at {}", db_path.display()))?;
+        tracing::info!(sqlite_path = %db_path.display(), "smtpd using SQLite WAL queue storage");
+        Arc::new(SqliteQueueStorage::new(db))
+    } else {
+        Arc::new(FilesystemQueueStorage::new(cfg.storage.spool_dir.clone()))
+    };
     let notifier: Arc<dyn IngressNotifier> = Arc::new(QueueIngressNotifier {
         queue: QueueService::new(queue_storage),
     });
@@ -110,8 +120,10 @@ async fn main() -> anyhow::Result<()> {
         HickoryDnsResolver::try_new(meghaduta_dns_hickory::DEFAULT_DNS_TIMEOUT)
             .context("failed to initialize DNS resolver")?,
     );
-    // DmarcProcessor runs SPF and DKIM evaluation internally once per message, avoiding duplicate DNS lookups.
-    let inband_processors: Vec<Arc<dyn MailProcessor>> = vec![Arc::new(DmarcProcessor::new(dns))];
+    // DmarcProcessor runs SPF and cryptographic DKIM (RSA-SHA256 / Ed25519) once per message.
+    let inband_processors: Vec<Arc<dyn MailProcessor>> = vec![Arc::new(
+        DmarcProcessor::with_verifier(dns, Arc::new(RingDkimVerifier::new())),
+    )];
 
     let limiter = ConnectionLimiter::new(
         cfg.server.max_connections,

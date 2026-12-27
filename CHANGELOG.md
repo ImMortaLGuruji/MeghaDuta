@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.0] - 2026-12-27
+
+### Added
+
+- **SQLite WAL Storage Adapter (`infrastructure/meghaduta-storage-sqlite`):**
+  - Added `rusqlite` `0.43` (bundled, MSRV `1.88`) and implemented `SqliteDatabase` with WAL mode, `synchronous = FULL`, `foreign_keys = ON`, `busy_timeout = 5000`, `schema_migrations` (`v2`), serialized writer connection, bounded round-robin read-only reader pool (default `4`), and `tokio::task::spawn_blocking` offloading.
+  - Implemented `SqliteMailboxRepository` (`MailboxRepository` + `list_folders` + `folder_watermark`), `SqliteMetadataRepository` (`MetadataRepository`), `SqliteQueueStorage` (`QueueStorage` with `BEGIN IMMEDIATE` atomic claims, numeric Unix-ms comparisons, and stale-lease recovery), `SqliteDeliveryRepository` (`DeliveryRepository`), `SqliteAttachmentStore` (`attachment_blobs`), and `SqliteMailboxLockRepository` (`pop3_locks`).
+- **Content-Addressed Attachment Deduplication (`mail/meghaduta-domain`, `infrastructure/meghaduta-storage-maildir`, `apps/worker`):**
+  - Added `BlobStore` and `AttachmentBlobRef` ports in `meghaduta-domain`.
+  - Implemented `FilesystemBlobStore` using `ring::digest::SHA256` (`blobs/<2-hex>/<sha256>.bin`) with atomic `tmp -> fsync -> rename` writes, skipping duplicate writes across messages.
+  - Wired MIME leaf part deduplication into `worker`'s `MimeParseTask` and persisted deduplicated references in SQLite `attachment_blobs` when `backend = "sqlite"`.
+- **Cryptographic DKIM & Recursive SPF (`mail/meghaduta-domain`, `apps/smtpd`):**
+  - Added `ring` `0.17` (already in `Cargo.lock`) and implemented `RingDkimVerifier` (`a=rsa-sha256` with ASN.1 `SubjectPublicKeyInfo` unwrapping and `a=ed25519-sha256`), RFC 6376 `simple`/`relaxed` header and body canonicalization, SHA-256 `bh=` digest verification, and `DmarcProcessor::with_verifier`.
+  - Wired `RingDkimVerifier` into `smtpd` ingress while keeping `DkimProcessor::new` fail-closed when no verifier is supplied.
+  - Upgraded `SpfProcessor` to async recursive evaluation supporting `include:`, `a`, `mx`, `ip4:`, `ip6:`, `redirect=`, and `all` with shared 10-lookup / 2-void-lookup budgets and cycle detection.
+- **Tantivy Full-Text Search Projection (`mail/meghaduta-search`):**
+  - Added `tantivy` `0.27` (MSRV `1.88`) and implemented `SearchIndex`, `TantivySearchIndex` (`MmapDirectory` + RAM mode), `extract_search_document()`, and `rebuild_user_folder()`.
+  - Enforced strictly non-authoritative rebuildability, idempotent `doc_key` upserts/deletes, lenient query parsing, and mandatory per-user `Occur::Must` filtering.
+- **IMAP & POP3 Enhancements (`protocols/meghaduta-imap`, `protocols/meghaduta-pop3`):**
+  - Added optional Tantivy-backed `SEARCH` (`FROM`, `TO`, `SUBJECT`, `BODY`, `TEXT`, `ANSWERED`, `DRAFT`) intersecting hits against live mailbox references (with direct-scan fallback when search is disabled), plus RFC 9051 date/size predicates (`SINCE`, `BEFORE`, `ON`, `LARGER`, `SMALLER`).
+  - Added `FETCH` support for `BODY[HEADER]`/`BODY.PEEK[HEADER]`, byte-range partials (`BODY.PEEK[]<offset.count>`), and baseline `BODYSTRUCTURE`.
+  - Added cross-process `IDLE` wakeup via configurable `(count, max_uid)` watermark polling (`2s` default).
+  - Added `MailboxLockRepository` distributed lease support to `Pop3Server`/`Pop3Session`, backed by `SqliteMailboxLockRepository` in `pop3d` when `backend = "sqlite"`.
+- **Config, Daemon & CLI Wiring:**
+  - Extended `StorageSection` with `backend = "maildir" | "sqlite"`, `sqlite_path`, `search_enabled`, `search_index_path`, and matching `MEGHADUTA__STORAGE__*` environment overrides.
+  - Wired SQLite WAL, blob deduplication, distributed POP3 locks, and Tantivy search into `smtpd`, `imapd`, `pop3d`, `worker`, and `meghaduta-cli` (`mailbox-list --sqlite-path`, `search-rebuild`, `search-query`).
+  - Added end-to-end integration test `apps/smtpd/tests/e2e_sqlite_search.rs`.
+- **v0.2.0 Unified Handbook & Learning Content:**
+  - Redesigned the entire handbook into a single sequential **6-Part, 15-Chapter** textbook under [`docs/handbook/`](docs/INDEX.md) (2,455 lines, 28 verified Mermaid diagrams, Prev/Next navigation, and narrative chapter bridges), replacing the previous split `docs/01..05` and `docs/deep_dives/` directories.
+  - Added [`docs/labs/lab_06_sqlite_wal_and_search_rebuild.md`](docs/labs/lab_06_sqlite_wal_and_search_rebuild.md), expanded Labs 1-5 with expected outputs and answer keys, and added [`docs/adr/ADR-017_sqlite_wal_and_tantivy_search.md`](docs/adr/ADR-017_sqlite_wal_and_tantivy_search.md).
+  - Updated `config.example.toml`, `docs/reference/*`, `docs/00_start_here/*`, `docs/INDEX.md`, `CONTRIBUTING.md`, `SECURITY.md`, `GLOSSARY.md`, `README.md`, `ADR-001..017`, and all 27 crate `README.md`s.
+
+---
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

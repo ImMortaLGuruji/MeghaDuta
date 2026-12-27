@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use meghaduta_domain::{MailRepository, MailboxRepository};
+use meghaduta_domain::{MailRepository, MailboxLockRepository, MailboxRepository};
 use meghaduta_networking::{NetworkListener, NetworkingError};
 use meghaduta_security::AuthVerifier;
 
@@ -17,6 +17,7 @@ pub struct Pop3Server {
     mailbox_repo: Arc<dyn MailboxRepository>,
     auth_verifier: Arc<dyn AuthVerifier>,
     lock_manager: Pop3LockManager,
+    distributed_lock: Option<Arc<dyn MailboxLockRepository>>,
 }
 
 impl Pop3Server {
@@ -35,7 +36,15 @@ impl Pop3Server {
             mailbox_repo,
             auth_verifier,
             lock_manager,
+            distributed_lock: None,
         }
+    }
+
+    /// Attaches an optional cross-process [`MailboxLockRepository`] shared by spawned sessions.
+    #[must_use]
+    pub fn with_distributed_lock(mut self, lock: Arc<dyn MailboxLockRepository>) -> Self {
+        self.distributed_lock = Some(lock);
+        self
     }
 
     /// Runs the accept loop on `listener` until shutdown is signaled.
@@ -52,20 +61,28 @@ impl Pop3Server {
                     let mailbox_repo = Arc::clone(&self.mailbox_repo);
                     let auth = Arc::clone(&self.auth_verifier);
                     let locks = self.lock_manager.clone();
+                    let dist_lock = self.distributed_lock.clone();
 
                     tokio::spawn(async move {
                         let _permit = permit;
+                        let build_session = |is_tls: bool| {
+                            let mut s = Pop3Session::new(
+                                cfg.clone(),
+                                is_tls,
+                                Arc::clone(&mail_repo),
+                                Arc::clone(&mailbox_repo),
+                                Arc::clone(&auth),
+                                locks.clone(),
+                            );
+                            if let Some(ref dl) = dist_lock {
+                                s = s.with_distributed_lock(Arc::clone(dl));
+                            }
+                            s
+                        };
                         if let Some(tls) = cfg.tls.clone() {
                             match tls.acceptor().accept(stream).await {
                                 Ok(mut tls_stream) => {
-                                    let mut session = Pop3Session::new(
-                                        cfg,
-                                        true,
-                                        mail_repo,
-                                        mailbox_repo,
-                                        auth,
-                                        locks,
-                                    );
+                                    let mut session = build_session(true);
                                     if let Err(err) = session.run(&mut tls_stream).await {
                                         tracing::debug!(peer = %peer, error = %err, "pop3 tls session ended");
                                     }
@@ -75,8 +92,7 @@ impl Pop3Server {
                                 }
                             }
                         } else {
-                            let mut session =
-                                Pop3Session::new(cfg, false, mail_repo, mailbox_repo, auth, locks);
+                            let mut session = build_session(false);
                             if let Err(err) = session.run(&mut stream).await {
                                 tracing::debug!(peer = %peer, error = %err, "pop3 session ended");
                             }

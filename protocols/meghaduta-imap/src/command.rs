@@ -205,7 +205,7 @@ impl TaggedCommand {
             "STORE" => parse_store(false, args_raw)?,
             "SEARCH" => ImapCommand::Search {
                 uid_mode: false,
-                criteria: args_raw.to_ascii_uppercase(),
+                criteria: args_raw.to_string(),
             },
             "UID" => {
                 let (sub_raw, sub_args) = args_raw
@@ -216,7 +216,7 @@ impl TaggedCommand {
                     "STORE" => parse_store(true, sub_args.trim())?,
                     "SEARCH" => ImapCommand::Search {
                         uid_mode: true,
-                        criteria: sub_args.trim().to_ascii_uppercase(),
+                        criteria: sub_args.trim().to_string(),
                     },
                     _ => return Err(ParseImapError::BadSyntax("unsupported UID subcommand")),
                 }

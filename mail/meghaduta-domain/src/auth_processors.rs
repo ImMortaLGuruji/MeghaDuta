@@ -11,6 +11,7 @@
 //! tags and DNS key syntax and returns [`AuthVerdict::TempError`] so forged
 //! `DKIM-Signature` headers can never bypass DMARC `p=reject`.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -65,17 +66,203 @@ impl SpfProcessor {
         let Ok(domain) = Hostname::parse(&domain_str) else {
             return AuthVerdict::PermError;
         };
-        let Ok(txt_records) = self.dns.lookup_txt(&domain).await else {
+        let mut budget = SpfBudget::default();
+        self.evaluate_domain(&domain, client_ip, &mut budget).await
+    }
+
+    async fn evaluate_domain(
+        &self,
+        domain: &Hostname,
+        client_ip: IpAddr,
+        budget: &mut SpfBudget,
+    ) -> AuthVerdict {
+        let key = domain.as_str().to_ascii_lowercase();
+        if !budget.visited.insert(key) {
+            return AuthVerdict::PermError;
+        }
+        let Ok(txt_records) = self.dns.lookup_txt(domain).await else {
             return AuthVerdict::TempError;
         };
         let Some(spf_rec) = txt_records
             .into_iter()
             .find(|r| r.to_ascii_lowercase().starts_with("v=spf1"))
         else {
+            budget.void_lookups += 1;
+            if budget.void_lookups > MAX_SPF_VOID_LOOKUPS {
+                return AuthVerdict::PermError;
+            }
             return AuthVerdict::None;
         };
-        let (verdict, _voids) = evaluate_spf_record(&spf_rec, client_ip);
-        verdict
+        self.evaluate_record_recursive(domain, &spf_rec, client_ip, budget)
+            .await
+    }
+
+    fn evaluate_record_recursive<'a>(
+        &'a self,
+        current_domain: &'a Hostname,
+        record: &'a str,
+        client_ip: IpAddr,
+        budget: &'a mut SpfBudget,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AuthVerdict> + Send + 'a>> {
+        Box::pin(async move {
+            let mut qualifier_default = AuthVerdict::Neutral;
+            let mut redirect_target: Option<String> = None;
+
+            for token in record.split_whitespace().skip(1) {
+                let (qual, mech) = match token.as_bytes().first() {
+                    Some(b'+') => (AuthVerdict::Pass, &token[1..]),
+                    Some(b'-') => (AuthVerdict::Fail, &token[1..]),
+                    Some(b'~') => (AuthVerdict::SoftFail, &token[1..]),
+                    Some(b'?') => (AuthVerdict::Neutral, &token[1..]),
+                    _ => (AuthVerdict::Pass, token),
+                };
+                let lower = mech.to_ascii_lowercase();
+                if lower == "all" {
+                    qualifier_default = qual;
+                    break;
+                }
+                if let Some(target) = lower.strip_prefix("redirect=") {
+                    redirect_target = Some(target.to_string());
+                    continue;
+                }
+                if is_dns_lookup_mechanism(&lower) {
+                    budget.lookups += 1;
+                    if budget.lookups > MAX_SPF_LOOKUPS {
+                        return AuthVerdict::PermError;
+                    }
+                }
+                if let Some(ip4_spec) = lower.strip_prefix("ip4:") {
+                    if ip4_matches_cidr(client_ip, ip4_spec) {
+                        return qual;
+                    }
+                } else if let Some(ip6_spec) = lower.strip_prefix("ip6:") {
+                    if ip6_matches_cidr(client_ip, ip6_spec) {
+                        return qual;
+                    }
+                } else if let Some(inc) = lower.strip_prefix("include:") {
+                    let Ok(inc_host) = Hostname::parse(inc) else {
+                        return AuthVerdict::PermError;
+                    };
+                    match self.evaluate_domain(&inc_host, client_ip, budget).await {
+                        AuthVerdict::Pass => return qual,
+                        AuthVerdict::TempError => return AuthVerdict::TempError,
+                        AuthVerdict::PermError => return AuthVerdict::PermError,
+                        AuthVerdict::None => {} // continue per RFC 7208 §5.2
+                        _ => {}
+                    }
+                } else if lower == "a" || lower.starts_with("a:") || lower.starts_with("a/") {
+                    let (target_host, cidr) = parse_mech_domain_cidr(&lower, "a", current_domain);
+                    let Ok(host) = target_host else {
+                        return AuthVerdict::PermError;
+                    };
+                    let Ok(ips) = self.dns.lookup_ips(&host).await else {
+                        return AuthVerdict::TempError;
+                    };
+                    if ips.is_empty() {
+                        budget.void_lookups += 1;
+                        if budget.void_lookups > MAX_SPF_VOID_LOOKUPS {
+                            return AuthVerdict::PermError;
+                        }
+                    } else if ips
+                        .iter()
+                        .any(|ip| ip_matches_optional_cidr(client_ip, *ip, cidr))
+                    {
+                        return qual;
+                    }
+                } else if lower == "mx" || lower.starts_with("mx:") || lower.starts_with("mx/") {
+                    let (target_host, cidr) = parse_mech_domain_cidr(&lower, "mx", current_domain);
+                    let Ok(host) = target_host else {
+                        return AuthVerdict::PermError;
+                    };
+                    let Ok(mxs) = self.dns.lookup_mx(&host).await else {
+                        return AuthVerdict::TempError;
+                    };
+                    if mxs.is_empty() {
+                        budget.void_lookups += 1;
+                        if budget.void_lookups > MAX_SPF_VOID_LOOKUPS {
+                            return AuthVerdict::PermError;
+                        }
+                    } else {
+                        for mx in mxs.into_iter().take(MAX_SPF_LOOKUPS) {
+                            let Ok(ips) = self.dns.lookup_ips(&mx.exchange).await else {
+                                return AuthVerdict::TempError;
+                            };
+                            if ips
+                                .iter()
+                                .any(|ip| ip_matches_optional_cidr(client_ip, *ip, cidr))
+                            {
+                                return qual;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(target) = redirect_target {
+                budget.lookups += 1;
+                if budget.lookups > MAX_SPF_LOOKUPS {
+                    return AuthVerdict::PermError;
+                }
+                let Ok(redir_host) = Hostname::parse(&target) else {
+                    return AuthVerdict::PermError;
+                };
+                return self.evaluate_domain(&redir_host, client_ip, budget).await;
+            }
+            qualifier_default
+        })
+    }
+}
+
+#[derive(Default)]
+struct SpfBudget {
+    lookups: usize,
+    void_lookups: usize,
+    visited: HashSet<String>,
+}
+
+fn parse_mech_domain_cidr(
+    lower: &str,
+    prefix: &str,
+    current_domain: &Hostname,
+) -> (Result<Hostname, DomainError>, Option<u32>) {
+    let rest = lower.strip_prefix(prefix).unwrap_or("");
+    let (dom_part, cidr_part) = if let Some(after_colon) = rest.strip_prefix(':') {
+        match after_colon.split_once('/') {
+            Some((d, c)) => (Some(d), Some(c)),
+            None => (Some(after_colon), None),
+        }
+    } else if let Some(after_slash) = rest.strip_prefix('/') {
+        (None, Some(after_slash))
+    } else {
+        (None, None)
+    };
+    let host = match dom_part {
+        Some(d) => Hostname::parse(d),
+        None => Ok(current_domain.clone()),
+    };
+    let cidr = cidr_part.and_then(|c| c.parse::<u32>().ok());
+    (host, cidr)
+}
+
+fn ip_matches_optional_cidr(client_ip: IpAddr, candidate: IpAddr, cidr: Option<u32>) -> bool {
+    match (client_ip, candidate) {
+        (IpAddr::V4(_), IpAddr::V4(net)) => {
+            let spec = match cidr {
+                Some(p) if p <= 32 => format!("{net}/{p}"),
+                None => net.to_string(),
+                _ => return false,
+            };
+            ip4_matches_cidr(client_ip, &spec)
+        }
+        (IpAddr::V6(_), IpAddr::V6(net)) => {
+            let spec = match cidr {
+                Some(p) if p <= 128 => format!("{net}/{p}"),
+                None => net.to_string(),
+                _ => return false,
+            };
+            ip6_matches_cidr(client_ip, &spec)
+        }
+        _ => false,
     }
 }
 
@@ -95,6 +282,7 @@ impl MailProcessor for SpfProcessor {
     }
 }
 
+#[cfg(test)]
 fn evaluate_spf_record(record: &str, client_ip: IpAddr) -> (AuthVerdict, usize) {
     let mut lookups = 0usize;
     let void_lookups = 0usize;
@@ -255,8 +443,13 @@ impl DkimProcessor {
         let Some(pub_key_b64) = extract_tag(&key_rec, "p") else {
             return (AuthVerdict::Fail, Some(domain_str));
         };
-        // RFC 8301: reject empty (revoked) or <1024-bit RSA keys (< ~170 base64 chars).
-        if pub_key_b64.is_empty() || pub_key_b64.len() < 160 {
+        let key_type = extract_tag(&key_rec, "k")
+            .map(|v| v.to_ascii_lowercase())
+            .unwrap_or_else(|| "rsa".to_string());
+        // RFC 8301: reject empty (revoked) keys, <1024-bit RSA keys (< ~160 b64 chars),
+        // or truncated Ed25519 keys (< 43 b64 chars for 32 raw bytes).
+        let min_b64_len = if key_type == "ed25519" { 43 } else { 160 };
+        if pub_key_b64.is_empty() || pub_key_b64.len() < min_b64_len {
             return (AuthVerdict::Fail, Some(domain_str));
         }
 
@@ -296,12 +489,25 @@ pub struct DmarcProcessor {
 }
 
 impl DmarcProcessor {
-    /// Creates a new [`DmarcProcessor`] using `dns`.
+    /// Creates a new [`DmarcProcessor`] using `dns` (fail-closed DKIM without verifier).
     #[must_use]
     pub fn new(dns: Arc<dyn DnsResolver>) -> Self {
         Self {
             spf: SpfProcessor::new(Arc::clone(&dns)),
             dkim: DkimProcessor::new(Arc::clone(&dns)),
+            dns,
+        }
+    }
+
+    /// Creates a [`DmarcProcessor`] wired with a cryptographic [`DkimSignatureVerifier`].
+    #[must_use]
+    pub fn with_verifier(
+        dns: Arc<dyn DnsResolver>,
+        verifier: Arc<dyn DkimSignatureVerifier>,
+    ) -> Self {
+        Self {
+            spf: SpfProcessor::new(Arc::clone(&dns)),
+            dkim: DkimProcessor::with_verifier(Arc::clone(&dns), verifier),
             dns,
         }
     }
@@ -603,5 +809,69 @@ mod tests {
         assert!(domains_align("mail.example.com", "example.com", false));
         assert!(!domains_align("mail.example.com", "example.com", true));
         assert!(domains_align("example.com", "example.com", true));
+    }
+
+    #[tokio::test]
+    async fn spf_recursive_include_mx_and_cycle_detection() -> Result<(), DomainError> {
+        struct RichDns {
+            txt: HashMap<String, Vec<String>>,
+            mx: HashMap<String, Vec<MxRecord>>,
+            ips: HashMap<String, Vec<IpAddr>>,
+        }
+        #[async_trait]
+        impl DnsResolver for RichDns {
+            async fn lookup_mx(&self, domain: &Hostname) -> Result<Vec<MxRecord>, DomainError> {
+                Ok(self.mx.get(domain.as_str()).cloned().unwrap_or_default())
+            }
+            async fn lookup_txt(&self, domain: &Hostname) -> Result<Vec<String>, DomainError> {
+                Ok(self.txt.get(domain.as_str()).cloned().unwrap_or_default())
+            }
+            async fn lookup_ips(&self, host: &Hostname) -> Result<Vec<IpAddr>, DomainError> {
+                Ok(self.ips.get(host.as_str()).cloned().unwrap_or_default())
+            }
+        }
+
+        let mut txt = HashMap::new();
+        txt.insert(
+            "origin.example".to_string(),
+            vec!["v=spf1 include:esp.example -all".to_string()],
+        );
+        txt.insert(
+            "esp.example".to_string(),
+            vec!["v=spf1 mx -all".to_string()],
+        );
+        txt.insert(
+            "loop.example".to_string(),
+            vec!["v=spf1 include:loop.example -all".to_string()],
+        );
+        let mut mx = HashMap::new();
+        mx.insert(
+            "esp.example".to_string(),
+            vec![MxRecord {
+                preference: 10,
+                exchange: Hostname::parse("mail.esp.example")?,
+            }],
+        );
+        let mut ips = HashMap::new();
+        ips.insert(
+            "mail.esp.example".to_string(),
+            vec![IpAddr::V4(Ipv4Addr::new(198, 51, 100, 42))],
+        );
+
+        let spf = SpfProcessor::new(Arc::new(RichDns { txt, mx, ips }));
+        let ctx_ok = ProcessingContext {
+            trace_id: Uuid::now_v7(),
+            correlation_id: Uuid::now_v7(),
+            client_ip: Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 42))),
+        };
+        let mail_ok = make_mail("a@origin.example", b"Subject: hi\r\n\r\nbody")?;
+        assert_eq!(spf.evaluate(&mail_ok, &ctx_ok).await, AuthVerdict::Pass);
+
+        let mail_loop = make_mail("a@loop.example", b"Subject: hi\r\n\r\nbody")?;
+        assert_eq!(
+            spf.evaluate(&mail_loop, &ctx_ok).await,
+            AuthVerdict::PermError
+        );
+        Ok(())
     }
 }

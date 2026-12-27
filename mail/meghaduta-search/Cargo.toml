@@ -12,4 +12,10 @@ workspace = true
 [dependencies]
 thiserror = { workspace = true }
 async-trait = { workspace = true }
+tokio = { workspace = true }
+tantivy = { workspace = true }
+meghaduta-domain = { workspace = true }
 meghaduta-events = { workspace = true }
+
+[dev-dependencies]
+bytes = { workspace = true }

@@ -69,8 +69,8 @@ flowchart LR
 
 ### Cross-References
 
-- [System Architecture §3 (Design Principles - Principles 1, 2, 7)](../03_architecture.md#3-design-principles)
-- [System Architecture §11 (Component Overview & Decoupled Lifecycles)](../03_architecture.md#11-component-overview)
-- [System Architecture §16 (Storage Architecture)](../03_architecture.md#16-storage-architecture)
-- [Crate Architecture §3 (meghaduta-domain)](../04_crates.md#1-meghaduta-domain)
+- [System Architecture §3 (Design Principles - Principles 1, 2, 7)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §11 (Component Overview & Decoupled Lifecycles)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §16 (Storage Architecture)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [Crate Architecture §3 (meghaduta-domain)](../handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - [GLOSSARY.md (Normative Definitions for Mail, Mailbox, Metadata, Delivery)](../../GLOSSARY.md)

@@ -49,11 +49,11 @@ In an asynchronous runtime (Tokio), DNS resolution presents two critical technic
 
 - External DNS timeouts must be strictly bounded (e.g., 5 seconds) to prevent slow upstream nameservers from stalling inbound SMTP transactions.
 - Inbound DNS responses must be cached with respect to TTL to minimize redundant upstream network round-trips.
-- **v0.1.0 Implementation Note:** `meghaduta-dns-hickory::HickoryDnsResolver` implements `DnsResolver` with a 5-second `tokio::time::timeout` and DNSSEC validation enabled (`opts.validate = true`). `SpfProcessor` enforces the RFC 7208 10-lookup budget (`MAX_SPF_LOOKUPS = 10`) and `ip4:`/`all` evaluation; full recursive `include:`/`a`/`mx` expansion and full RSA-SHA256 DKIM body-hash cryptographic verification are targeted for **v0.1.x / v0.2.0**.
+- **Implementation Note (v0.2.0):** `meghaduta-dns-hickory::HickoryDnsResolver` implements `DnsResolver` with a 5-second `tokio::time::timeout` and DNSSEC validation enabled (`opts.validate = true`). In `v0.2.0`, `SpfProcessor` performs recursive `include:`/`a`/`mx`/`redirect=` evaluation within the RFC 7208 10-lookup / 2-void-lookup budgets, and `RingDkimVerifier` performs RSA-SHA256 & Ed25519 DKIM signature and SHA-256 `bh=` verification.
 
 ### Cross-References
 
-- [System Architecture §10.1 (Two-Phase Ingress Execution Model)](../03_architecture.md#101-two-phase-ingress-execution-model)
-- [System Architecture §17 (Network Architecture)](../03_architecture.md#17-network-architecture)
-- [Crate Architecture §4 (meghaduta-dns-hickory)](../04_crates.md#4-meghaduta-dns-hickory)
-- [Understanding Email §1 & §3 (MX Records & Address Resolution)](../01_understanding_email.md#chapter-1--distributed-mail-topology--system-entities)
+- [System Architecture §10.1 (Two-Phase Ingress Execution Model)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §17 (Network Architecture)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [Crate Architecture §4 (meghaduta-dns-hickory)](../handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
+- [Understanding Email §1 & §3 (MX Records & Address Resolution)](../handbook/part1_foundations/ch01_anatomy_of_internet_email.md)

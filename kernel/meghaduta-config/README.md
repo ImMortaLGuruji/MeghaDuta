@@ -42,5 +42,5 @@ cargo test -p meghaduta-config
 ## RFC & Architecture References
 
 - **RFCs:** N/A (platform config)
-- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Full Crate Architecture:** [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

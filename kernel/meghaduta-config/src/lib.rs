@@ -194,12 +194,18 @@ impl Default for Pop3Section {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct StorageSection {
-    /// Storage backend identifier (`maildir` in v0.1.0).
+    /// Storage backend identifier (`maildir` or `sqlite`).
     pub backend: String,
-    /// Root Maildir++ directory path.
+    /// Root Maildir++ directory path (always stores immutable raw RFC 5322 mail payloads).
     pub maildir_root: PathBuf,
     /// Queue and delivery spool directory path.
     pub spool_dir: PathBuf,
+    /// Optional path to the SQLite WAL metadata/mailbox/queue database file.
+    pub sqlite_path: Option<PathBuf>,
+    /// Enable the rebuildable Tantivy full-text search index projection.
+    pub search_enabled: bool,
+    /// Optional path to the Tantivy search index directory.
+    pub search_index_path: Option<PathBuf>,
 }
 
 impl Default for StorageSection {
@@ -208,7 +214,28 @@ impl Default for StorageSection {
             backend: "maildir".to_string(),
             maildir_root: PathBuf::from("/var/mail/meghaduta"),
             spool_dir: PathBuf::from("/var/spool/meghaduta"),
+            sqlite_path: None,
+            search_enabled: false,
+            search_index_path: None,
         }
+    }
+}
+
+impl StorageSection {
+    /// Resolves the effective SQLite database file path.
+    #[must_use]
+    pub fn effective_sqlite_path(&self) -> PathBuf {
+        self.sqlite_path
+            .clone()
+            .unwrap_or_else(|| self.spool_dir.join("meghaduta.db"))
+    }
+
+    /// Resolves the effective Tantivy search index directory path.
+    #[must_use]
+    pub fn effective_search_index_path(&self) -> PathBuf {
+        self.search_index_path
+            .clone()
+            .unwrap_or_else(|| self.spool_dir.join("search_index"))
     }
 }
 
@@ -359,6 +386,15 @@ pub fn validate_config(cfg: &ServerConfig) -> Result<(), ConfigError> {
             reason: "max_recipients must be greater than zero".to_string(),
         });
     }
+    match cfg.storage.backend.as_str() {
+        "maildir" | "sqlite" => {}
+        other => {
+            return Err(ConfigError::Validation {
+                field: "storage.backend",
+                reason: format!("unsupported backend '{other}'; expected 'maildir' or 'sqlite'"),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -410,11 +446,29 @@ fn apply_env_overrides(cfg: &mut ServerConfig) -> Result<(), ConfigError> {
     if let Ok(pop3) = std::env::var("MEGHADUTA__POP3__LISTEN") {
         cfg.pop3.listen = pop3;
     }
+    if let Ok(backend) = std::env::var("MEGHADUTA__STORAGE__BACKEND") {
+        cfg.storage.backend = backend.trim().to_ascii_lowercase();
+    }
     if let Ok(root) = std::env::var("MEGHADUTA__STORAGE__MAILDIR_ROOT") {
         cfg.storage.maildir_root = PathBuf::from(root);
     }
     if let Ok(spool) = std::env::var("MEGHADUTA__STORAGE__SPOOL_DIR") {
         cfg.storage.spool_dir = PathBuf::from(spool);
+    }
+    if let Ok(sqlite_path) = std::env::var("MEGHADUTA__STORAGE__SQLITE_PATH") {
+        cfg.storage.sqlite_path = Some(PathBuf::from(sqlite_path));
+    }
+    if let Ok(search_enabled) = std::env::var("MEGHADUTA__STORAGE__SEARCH_ENABLED") {
+        cfg.storage.search_enabled =
+            search_enabled
+                .parse::<bool>()
+                .map_err(|err| ConfigError::Validation {
+                    field: "storage.search_enabled",
+                    reason: format!("invalid boolean in MEGHADUTA__STORAGE__SEARCH_ENABLED: {err}"),
+                })?;
+    }
+    if let Ok(search_index_path) = std::env::var("MEGHADUTA__STORAGE__SEARCH_INDEX_PATH") {
+        cfg.storage.search_index_path = Some(PathBuf::from(search_index_path));
     }
     if let Ok(cert) = std::env::var("MEGHADUTA__TLS__CERT_PATH") {
         cfg.tls.cert_path = PathBuf::from(cert);
@@ -481,5 +535,38 @@ unknown_typo_key = true
             parse_config_str(toml),
             Err(ConfigError::UnsupportedVersion { found: 2 })
         ));
+    }
+
+    #[test]
+    fn accepts_sqlite_backend_and_rejects_unknown_backend() -> Result<(), ConfigError> {
+        let ok = parse_config_str(
+            r#"
+version = 1
+
+[storage]
+backend = "sqlite"
+search_enabled = true
+"#,
+        )?;
+        assert_eq!(ok.storage.backend, "sqlite");
+        assert!(ok.storage.search_enabled);
+        assert!(ok.storage.effective_sqlite_path().ends_with("meghaduta.db"));
+
+        let bad = parse_config_str(
+            r#"
+version = 1
+
+[storage]
+backend = "unknown_db"
+"#,
+        );
+        assert!(matches!(
+            bad,
+            Err(ConfigError::Validation {
+                field: "storage.backend",
+                ..
+            })
+        ));
+        Ok(())
     }
 }

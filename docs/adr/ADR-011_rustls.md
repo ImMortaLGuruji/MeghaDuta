@@ -57,7 +57,7 @@ A modern, memory-safe TLS library must be selected for MeghaDūta.
 
 ### Cross-References
 
-- [System Architecture §17.1 (Tokio Asynchronous Network Reactor)](../03_architecture.md#171-tokio-asynchronous-network-reactor)
-- [System Architecture §18.1 (Platform Security vs. Email Authentication)](../03_architecture.md#181-platform-security-vs-email-authentication)
-- [Crate Architecture §5 (meghaduta-networking)](../04_crates.md#5-meghaduta-networking)
-- [Understanding Email §4 (Wire Protocol Execution & Framing Invariants)](../01_understanding_email.md#chapter-4--wire-protocol-execution--framing-invariants)
+- [System Architecture §17.1 (Tokio Asynchronous Network Reactor)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §18.1 (Platform Security vs. Email Authentication)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [Crate Architecture §5 (meghaduta-networking)](../handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
+- [Understanding Email §4 (Wire Protocol Execution & Framing Invariants)](../handbook/part1_foundations/ch01_anatomy_of_internet_email.md)

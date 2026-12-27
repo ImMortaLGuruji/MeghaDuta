@@ -15,16 +15,22 @@ use meghaduta_config::{load_config, ServerConfig};
 use meghaduta_delivery::{DeliveryPlanner, DeliveryService, DsnGenerator, OutboundRelayEngine};
 use meghaduta_dns_hickory::HickoryDnsResolver;
 use meghaduta_domain::{
-    Delivery, DeliveryRepository, DnsResolver, FlagSet, FolderId, Hostname, Mail, MailMetadata,
-    MailRepository, MailboxRepository, MetadataRepository, RetryPolicy,
+    AttachmentBlobRef, BlobStore, Delivery, DeliveryRepository, DnsResolver, FlagSet, FolderId,
+    Hostname, Mail, MailMetadata, MailRepository, MailboxRepository, MetadataRepository,
+    RetryPolicy,
 };
 use meghaduta_lifecycle::{LifecycleError, LifecycleSupervisor, ManagedService, ServiceState};
-use meghaduta_mime::MimeParser;
+use meghaduta_mime::{ContentType, MimeParser, MimePart, PartBody};
 use meghaduta_queue::{QueueService, QueueStorage};
 use meghaduta_scheduler::{SchedulableTask, SchedulerError, SequentialExecutor};
+use meghaduta_search::{extract_search_document, SearchIndex, TantivySearchIndex};
 use meghaduta_storage_maildir::{
-    FilesystemDeliveryRepository, FilesystemQueueStorage, MaildirMailRepository,
-    MaildirMailboxRepository, MaildirMetadataRepository,
+    FilesystemBlobStore, FilesystemDeliveryRepository, FilesystemQueueStorage,
+    MaildirMailRepository, MaildirMailboxRepository, MaildirMetadataRepository,
+};
+use meghaduta_storage_sqlite::{
+    SqliteAttachmentStore, SqliteDatabase, SqliteDeliveryRepository, SqliteMailboxRepository,
+    SqliteMetadataRepository, SqliteQueueStorage,
 };
 use meghaduta_telemetry::{init_telemetry, TelemetryConfig};
 use tokio::sync::RwLock;
@@ -94,6 +100,33 @@ impl ManagedService for WorkerRuntimeService {
 
 struct MimeParseTask {
     parser: MimeParser,
+    blob_store: Arc<dyn BlobStore>,
+    attachment_store: Option<SqliteAttachmentStore>,
+}
+
+fn collect_leaf_parts<'a>(part: &'a MimePart, out: &mut Vec<&'a MimePart>) {
+    match &part.body {
+        PartBody::Leaf(_) => out.push(part),
+        PartBody::Multipart { parts, .. } => {
+            for child in parts {
+                collect_leaf_parts(child, out);
+            }
+        }
+    }
+}
+
+fn format_content_type(ct: &ContentType) -> String {
+    match ct {
+        ContentType::Text { subtype, .. } => format!("text/{subtype}"),
+        ContentType::Multipart { subtype, .. } => format!("multipart/{subtype}"),
+        ContentType::Message { subtype } => format!("message/{subtype}"),
+        ContentType::Application { subtype } => format!("application/{subtype}"),
+        ContentType::Other {
+            media_type,
+            subtype,
+            ..
+        } => format!("{media_type}/{subtype}"),
+    }
 }
 
 #[async_trait]
@@ -103,13 +136,41 @@ impl SchedulableTask<Mail, &'static str> for MimeParseTask {
     }
 
     async fn execute(&self, mail: &Mail) -> Result<&'static str, SchedulerError> {
-        let _tree =
+        let tree =
             self.parser
                 .parse_message(&mail.message)
                 .map_err(|err| SchedulerError::TaskFailed {
                     task: self.id().to_string(),
                     reason: err.to_string(),
                 })?;
+
+        let mut leaves = Vec::new();
+        collect_leaf_parts(&tree.root, &mut leaves);
+        let mut blob_refs = Vec::new();
+        for (idx, part) in leaves.into_iter().enumerate() {
+            if let Ok(Some(bytes)) = part.decode_body() {
+                if bytes.is_empty() {
+                    continue;
+                }
+                if let Ok(sha256) = self.blob_store.put_blob(&bytes).await {
+                    let ct = format_content_type(&part.content_type);
+                    blob_refs.push(AttachmentBlobRef {
+                        mail_id: mail.id,
+                        part_index: idx,
+                        sha256,
+                        content_type: ct,
+                        size_bytes: bytes.len(),
+                    });
+                }
+            }
+        }
+        if let Some(ref store) = self.attachment_store {
+            if !blob_refs.is_empty() {
+                if let Err(err) = store.record_attachments(mail.id, &blob_refs).await {
+                    tracing::warn!(mail_id = %mail.id, error = %err, "failed to record attachment blob refs");
+                }
+            }
+        }
         Ok("mime-parsed")
     }
 }
@@ -146,6 +207,7 @@ struct RouteRecipientsTask {
     local_domains: Vec<String>,
     mailbox_repo: Arc<dyn MailboxRepository>,
     delivery_repo: Arc<dyn DeliveryRepository>,
+    search_index: Option<Arc<dyn SearchIndex>>,
 }
 
 impl RouteRecipientsTask {
@@ -172,13 +234,26 @@ impl SchedulableTask<Mail, &'static str> for RouteRecipientsTask {
         for rcpt in &mail.envelope.forward_paths {
             let addr = rcpt.address();
             if self.is_local_domain(addr.domain()) {
-                self.mailbox_repo
+                let msg_ref = self
+                    .mailbox_repo
                     .append_reference(addr.local_part(), &inbox, mail.id, FlagSet::new())
                     .await
                     .map_err(|err| SchedulerError::TaskFailed {
                         task: self.id().to_string(),
                         reason: err.to_string(),
                     })?;
+                if let Some(ref idx) = self.search_index {
+                    let doc =
+                        extract_search_document(addr.local_part(), &inbox, msg_ref.uid.get(), mail);
+                    if let Err(err) = idx.index_document(&doc).await {
+                        tracing::warn!(
+                            mail_id = %mail.id,
+                            user = %addr.local_part(),
+                            error = %err,
+                            "search index update failed (canonical delivery succeeded)"
+                        );
+                    }
+                }
             } else {
                 let dlv = Delivery::new(mail.id, addr.clone(), RetryPolicy::default());
                 self.delivery_repo
@@ -215,17 +290,58 @@ async fn main() -> anyhow::Result<()> {
         cfg.storage.maildir_root.clone(),
         cfg.server.hostname.clone(),
     ));
-    let mailbox_repo: Arc<dyn MailboxRepository> = Arc::new(MaildirMailboxRepository::new(
-        cfg.storage.maildir_root.clone(),
-    ));
-    let meta_repo: Arc<dyn MetadataRepository> = Arc::new(MaildirMetadataRepository::new(
-        cfg.storage.maildir_root.clone(),
-    ));
-    let delivery_repo: Arc<dyn DeliveryRepository> = Arc::new(FilesystemDeliveryRepository::new(
-        cfg.storage.spool_dir.clone(),
-    ));
-    let queue_storage: Arc<dyn QueueStorage> =
-        Arc::new(FilesystemQueueStorage::new(cfg.storage.spool_dir.clone()));
+    struct WorkerStores {
+        mailbox_repo: Arc<dyn MailboxRepository>,
+        meta_repo: Arc<dyn MetadataRepository>,
+        delivery_repo: Arc<dyn DeliveryRepository>,
+        queue_storage: Arc<dyn QueueStorage>,
+        attachment_store: Option<SqliteAttachmentStore>,
+    }
+    let blob_store: Arc<dyn BlobStore> =
+        Arc::new(FilesystemBlobStore::new(cfg.storage.maildir_root.clone()));
+    let stores = if cfg.storage.backend == "sqlite" {
+        let db_path = cfg.storage.effective_sqlite_path();
+        let db = SqliteDatabase::open(&db_path)
+            .with_context(|| format!("failed to open SQLite database at {}", db_path.display()))?;
+        tracing::info!(sqlite_path = %db_path.display(), "worker using SQLite WAL storage");
+        WorkerStores {
+            mailbox_repo: Arc::new(SqliteMailboxRepository::new(db.clone())),
+            meta_repo: Arc::new(SqliteMetadataRepository::new(db.clone())),
+            delivery_repo: Arc::new(SqliteDeliveryRepository::new(db.clone())),
+            queue_storage: Arc::new(SqliteQueueStorage::new(db.clone())),
+            attachment_store: Some(SqliteAttachmentStore::new(db)),
+        }
+    } else {
+        WorkerStores {
+            mailbox_repo: Arc::new(MaildirMailboxRepository::new(
+                cfg.storage.maildir_root.clone(),
+            )),
+            meta_repo: Arc::new(MaildirMetadataRepository::new(
+                cfg.storage.maildir_root.clone(),
+            )),
+            delivery_repo: Arc::new(FilesystemDeliveryRepository::new(
+                cfg.storage.spool_dir.clone(),
+            )),
+            queue_storage: Arc::new(FilesystemQueueStorage::new(cfg.storage.spool_dir.clone())),
+            attachment_store: None,
+        }
+    };
+    let WorkerStores {
+        mailbox_repo,
+        meta_repo,
+        delivery_repo,
+        queue_storage,
+        attachment_store,
+    } = stores;
+    let search_index: Option<Arc<dyn SearchIndex>> = if cfg.storage.search_enabled {
+        let idx_path = cfg.storage.effective_search_index_path();
+        let idx = TantivySearchIndex::open(&idx_path)
+            .with_context(|| format!("failed to open search index at {}", idx_path.display()))?;
+        tracing::info!(search_index = %idx_path.display(), "worker Tantivy search indexing enabled");
+        Some(Arc::new(idx))
+    } else {
+        None
+    };
     let queue_svc = QueueService::new(queue_storage);
     let dns: Arc<dyn DnsResolver> = Arc::new(
         HickoryDnsResolver::try_new(meghaduta_dns_hickory::DEFAULT_DNS_TIMEOUT)
@@ -235,6 +351,8 @@ async fn main() -> anyhow::Result<()> {
     let mut pipeline: SequentialExecutor<Mail, &'static str> = SequentialExecutor::new();
     pipeline.register(Arc::new(MimeParseTask {
         parser: MimeParser::new(),
+        blob_store,
+        attachment_store,
     }))?;
     pipeline.register(Arc::new(MetadataPersistTask {
         meta_repo: Arc::clone(&meta_repo),
@@ -244,6 +362,7 @@ async fn main() -> anyhow::Result<()> {
         local_domains: cfg.server.local_domains.clone(),
         mailbox_repo: Arc::clone(&mailbox_repo),
         delivery_repo: Arc::clone(&delivery_repo),
+        search_index,
     }))?;
     let _waves = pipeline
         .compile_waves()

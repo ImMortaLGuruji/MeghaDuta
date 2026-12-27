@@ -16,6 +16,7 @@ tokio-util = { workspace = true }
 bytes = { workspace = true }
 tracing = { workspace = true }
 secrecy = { workspace = true }
+uuid = { workspace = true }
 meghaduta-domain = { workspace = true }
 meghaduta-mailbox = { workspace = true }
 meghaduta-networking = { workspace = true }

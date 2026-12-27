@@ -12,7 +12,7 @@ Outbound MX planner with SSRF/self-MX loop prevention, dot-stuffed SMTP client r
 
 **Primary exports / interface:** `DeliveryService`, `DeliveryPlanner`, `DeliveryTarget`, `OutboundRelayEngine`, `RelayOutcome`, `DsnGenerator`, `dot_stuff`, `is_routable_ip`, `is_self_mx`, `DeliveryError`
 
-See `src/` for full rustdoc documentation and the companion guide: [docs/deep_dives/01_rfc5322_and_smtp_reference.md](../../docs/deep_dives/01_rfc5322_and_smtp_reference.md).
+See `src/` for full rustdoc documentation and the companion guide: [Ch 03 - Message Format & SMTP](../../docs/handbook/part2_protocols/ch03_message_format_and_smtp.md).
 
 ---
 
@@ -42,5 +42,5 @@ cargo test -p meghaduta-delivery
 ## RFC & Architecture References
 
 - **RFCs:** RFC 5321 §4.5.2/§5.1, RFC 3464, RFC 3834
-- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Full Crate Architecture:** [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

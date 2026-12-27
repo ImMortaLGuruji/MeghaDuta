@@ -83,7 +83,7 @@ pub enum SmtpError {
 
 ### Cross-References
 
-- [System Architecture §3 (Design Principles - Principle 6)](../03_architecture.md#3-design-principles)
-- [System Architecture §24 (Architectural Decision Records)](../03_architecture.md#24-architectural-decision-records)
-- [Implementation Guide §1.1 (Error Handling Architecture)](../05_implementation.md#11-error-handling-architecture)
-- [Crate Architecture §1.1 (Crate Conventions)](../04_crates.md#11-crate-naming--dependency-conventions)
+- [System Architecture §3 (Design Principles - Principle 6)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §24 (Architectural Decision Records)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [Implementation Guide §1.1 (Error Handling Architecture)](../handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md)
+- [Crate Architecture §1.1 (Crate Conventions)](../handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)

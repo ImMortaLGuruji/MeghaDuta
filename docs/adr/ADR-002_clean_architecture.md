@@ -59,8 +59,8 @@ A modular architecture is required that isolates concerns, maintains testability
 
 ### Cross-References
 
-- [System Architecture §2.1 (5-Layer Dependency Architecture Inspired by Clean Architecture)](../03_architecture.md#21-clean-architecture--inward-dependency-inversion)
-- [System Architecture §7 (High-Level Architecture)](../03_architecture.md#7-high-level-architecture)
-- [System Architecture §12 (Cargo Workspace)](../03_architecture.md#12-cargo-workspace)
-- [System Architecture §13 (Crate Architecture)](../03_architecture.md#13-crate-architecture)
-- [Crate Architecture §1 (Workspace Organization & Crate Conventions)](../04_crates.md#chapter-1--workspace-organization--crate-conventions)
+- [System Architecture §2.1 (5-Layer Dependency Architecture Inspired by Clean Architecture)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §7 (High-Level Architecture)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §12 (Cargo Workspace)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §13 (Crate Architecture)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [Crate Architecture §1 (Workspace Organization & Crate Conventions)](../handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)

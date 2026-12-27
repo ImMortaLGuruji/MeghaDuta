@@ -18,7 +18,7 @@ See `src/` for full rustdoc documentation and the companion guide: [docs/00_star
 
 ## Dependencies
 
-- **Runtime dependencies (from `Cargo.toml`):** `anyhow`, `async-trait`, `tokio`, `clap`, `tracing`, `secrecy`, `meghaduta-config`, `meghaduta-events`, `meghaduta-telemetry`, `meghaduta-networking`, `meghaduta-security`, `meghaduta-domain`, `meghaduta-imap`, `meghaduta-storage-maildir`
+- **Runtime dependencies (from `Cargo.toml`):** `anyhow`, `async-trait`, `tokio`, `clap`, `tracing`, `secrecy`, `meghaduta-config`, `meghaduta-events`, `meghaduta-telemetry`, `meghaduta-networking`, `meghaduta-security`, `meghaduta-domain`, `meghaduta-imap`, `meghaduta-search`, `meghaduta-storage-maildir`, `meghaduta-storage-sqlite`
 - **MUST NOT depend on:** library crates must never depend on `apps/*`
 
 ---
@@ -40,5 +40,5 @@ cargo test -p imapd
 ## RFC & Architecture References
 
 - **RFCs:** RFC 9051, RFC 2177, RFC 8314
-- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Full Crate Architecture:** [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

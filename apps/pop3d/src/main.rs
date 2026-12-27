@@ -9,11 +9,14 @@ use anyhow::Context;
 use async_trait::async_trait;
 use clap::Parser;
 use meghaduta_config::{load_config, ServerConfig};
-use meghaduta_domain::{MailRepository, MailboxRepository};
+use meghaduta_domain::{MailRepository, MailboxLockRepository, MailboxRepository};
 use meghaduta_networking::{ConnectionLimiter, NetworkListener, TlsConfig};
 use meghaduta_pop3::{Pop3Config, Pop3LockManager, Pop3Server};
 use meghaduta_security::{AuthVerifier, CryptoPolicy, FileAuthVerifier, SecurityError};
 use meghaduta_storage_maildir::{MaildirMailRepository, MaildirMailboxRepository};
+use meghaduta_storage_sqlite::{
+    SqliteDatabase, SqliteMailboxLockRepository, SqliteMailboxRepository,
+};
 use meghaduta_telemetry::{init_telemetry, TelemetryConfig};
 use secrecy::SecretString;
 
@@ -99,9 +102,26 @@ async fn main() -> anyhow::Result<()> {
         cfg.storage.maildir_root.clone(),
         cfg.server.hostname.clone(),
     ));
-    let mailbox_repo: Arc<dyn MailboxRepository> = Arc::new(MaildirMailboxRepository::new(
-        cfg.storage.maildir_root.clone(),
-    ));
+    let (mailbox_repo, dist_lock): (
+        Arc<dyn MailboxRepository>,
+        Option<Arc<dyn MailboxLockRepository>>,
+    ) = if cfg.storage.backend == "sqlite" {
+        let db_path = cfg.storage.effective_sqlite_path();
+        let db = SqliteDatabase::open(&db_path)
+            .with_context(|| format!("failed to open SQLite database at {}", db_path.display()))?;
+        tracing::info!(sqlite_path = %db_path.display(), "pop3d using SQLite WAL mailbox storage and distributed locks");
+        (
+            Arc::new(SqliteMailboxRepository::new(db.clone())),
+            Some(Arc::new(SqliteMailboxLockRepository::new(db))),
+        )
+    } else {
+        (
+            Arc::new(MaildirMailboxRepository::new(
+                cfg.storage.maildir_root.clone(),
+            )),
+            None,
+        )
+    };
 
     let pop3_cfg = Pop3Config {
         hostname: cfg.server.hostname.clone(),
@@ -110,13 +130,16 @@ async fn main() -> anyhow::Result<()> {
         crypto_policy: policy,
     };
 
-    let server = Pop3Server::new(
+    let mut server = Pop3Server::new(
         pop3_cfg,
         mail_repo,
         mailbox_repo,
         auth_verifier,
         Pop3LockManager::new(),
     );
+    if let Some(lock) = dist_lock {
+        server = server.with_distributed_lock(lock);
+    }
     let limiter = ConnectionLimiter::new(
         cfg.server.max_connections,
         cfg.server.max_connections_per_ip,

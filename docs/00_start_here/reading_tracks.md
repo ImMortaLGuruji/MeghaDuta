@@ -1,55 +1,55 @@
 # Guided Reading Tracks
 
-MeghaDūta is written as a **self-contained systems handbook**: every protocol grammar, RFC invariant, OS durability guarantee, cryptographic primitive, and Rust idiom used in the codebase is explained inside this repository so you do not have to juggle ten browser tabs.
-
-Pick the track that matches your goal.
+The MeghaDūta Handbook is designed as a single sequential **6-Part, 15-Chapter** book ([Master Table of Contents](../INDEX.md)). Every chapter connects smoothly into the next, so you can read straight from Chapter 1 to Chapter 15 - or pick the focused track matching your goal below.
 
 ---
 
-## Track 1: "I Want to Understand How Internet Email Works" (No Rust Required)
+## Track 1: Cover-to-Cover Email Internals (No Rust Required)
 
-Estimated time: **6-8 hours** across 4 sessions.
+Estimated time: **6-8 hours**.
 
-| Session                       | Read                                                                                                                                                                           | Hands-On Exercise                                                                                            |
-| :---------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------- |
-| **1. The Big Picture**        | [`01_understanding_email.md`](../01_understanding_email.md), [`02_history.md`](../02_history.md)                                                                               | Trace your own email headers from your inbox (find `Received:`, `Return-Path:`, `From:`, `DKIM-Signature:`). |
-| **2. Wire Protocols**         | [`01_rfc5322_and_smtp_reference.md`](../deep_dives/01_rfc5322_and_smtp_reference.md), [`02_mime_and_encodings_deep_dive.md`](../deep_dives/02_mime_and_encodings_deep_dive.md) | [`lab_01_raw_smtp_and_framing.md`](../labs/lab_01_raw_smtp_and_framing.md)                                   |
-| **3. Authentication & Trust** | [`03_spf_dkim_dmarc_arc_deep_dive.md`](../deep_dives/03_spf_dkim_dmarc_arc_deep_dive.md)                                                                                       | [`lab_02_spf_dkim_dmarc_audit.md`](../labs/lab_02_spf_dkim_dmarc_audit.md)                                   |
-| **4. Retrieval & Bounces**    | [`04_imap_pop3_and_dsn_deep_dive.md`](../deep_dives/04_imap_pop3_and_dsn_deep_dive.md), [`08_wire_trace_cookbook.md`](../deep_dives/08_wire_trace_cookbook.md)                 | Compare IMAP vs POP3 commands in [`quickstart.md`](quickstart.md).                                           |
+1. **[Ch 01 - Anatomy of Internet Email](../handbook/part1_foundations/ch01_anatomy_of_internet_email.md)**
+2. **[Ch 02 - History & Protocol Evolution](../handbook/part1_foundations/ch02_history_and_protocol_evolution.md)**
+3. **[Ch 03 - Message Format & SMTP](../handbook/part2_protocols/ch03_message_format_and_smtp.md)** -> [Lab 1](../labs/lab_01_raw_smtp_and_framing.md)
+4. **[Ch 04 - MIME, Encodings & Parser Defense](../handbook/part2_protocols/ch04_mime_encodings_and_parser_defense.md)**
+5. **[Ch 05 - Outbound Delivery, DNS & DSNs](../handbook/part2_protocols/ch05_outbound_delivery_dns_and_dsn.md)**
+6. **[Ch 06 - IMAP4rev2, IDLE & POP3](../handbook/part2_protocols/ch06_imap_idle_and_pop3.md)**
+7. **[Ch 08 - SPF, DKIM, DMARC & ARC](../handbook/part3_security/ch08_spf_dkim_dmarc_and_arc.md)** -> [Lab 2](../labs/lab_02_spf_dkim_dmarc_audit.md)
+8. **[Ch 15 - Wire Traces (§15.1)](../handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md)**
 
 ---
 
-## Track 2: "I Am a Systems Engineer Learning Storage, Networking & Security"
+## Track 2: Systems Engineer (Storage, Security & Search)
 
 Estimated time: **8-10 hours**.
 
-1. [`05_posix_durability_and_storage.md`](../deep_dives/05_posix_durability_and_storage.md) - page cache, `fsync(2)`, `rename(2)`, parent directory sync, Maildir vs SQLite WAL vs Postgres.
-2. [`06_tokio_tls_dns_and_crypto.md`](../deep_dives/06_tokio_tls_dns_and_crypto.md) - Tokio reactors, cancellation safety, TLS 1.2/1.3, Argon2id, constant-time equality, DNSSEC.
-3. [`03_architecture.md`](../03_architecture.md) - trust boundaries, Two-Phase Ingress, decoupled lifecycles, parser bomb mitigations.
-4. [`docs/adr/`](../adr/ADR-001_rust_language.md) - read `ADR-001` through `ADR-016` to see tradeoffs and rejected alternatives.
-5. Labs: [`lab_03_crash_consistency_maildir.md`](../labs/lab_03_crash_consistency_maildir.md) and [`lab_04_mime_bomb_and_ssrf.md`](../labs/lab_04_mime_bomb_and_ssrf.md).
+1. **[Ch 07 - Transport Security, TLS & Secrets](../handbook/part3_security/ch07_transport_crypto_and_secrets.md)**
+2. **[Ch 08 - SPF, DKIM, DMARC & ARC](../handbook/part3_security/ch08_spf_dkim_dmarc_and_arc.md)**
+3. **[Ch 09 - POSIX Durability & Maildir++](../handbook/part4_storage/ch09_posix_durability_and_maildir.md)** -> [Lab 3](../labs/lab_03_crash_consistency_maildir.md)
+4. **[Ch 10 - SQLite WAL & Connection Pooling](../handbook/part4_storage/ch10_sqlite_wal_and_connection_pooling.md)**
+5. **[Ch 11 - Full-Text Search with Tantivy](../handbook/part4_storage/ch11_full_text_search_with_tantivy.md)** -> [Lab 6](../labs/lab_06_sqlite_wal_and_search_rebuild.md)
+6. **[Lab 4 - MIME Bombs & SSRF](../labs/lab_04_mime_bomb_and_ssrf.md)**
+7. **[ADRs 001-017](../adr/ADR-001_rust_language.md)**
 
 ---
 
-## Track 3: "I Want to Read and Contribute to MeghaDūta's Rust Code"
+## Track 3: Rust Contributor Track
 
 Estimated time: **5-6 hours**.
 
-1. [`quickstart.md`](quickstart.md) - build and run all 4 daemons locally.
-2. [`04_crates.md`](../04_crates.md) - 5-layer dependency constitution and crate contracts.
-3. [`07_rust_idioms_and_code_walkthroughs.md`](../deep_dives/07_rust_idioms_and_code_walkthroughs.md) - line-by-line trace of inbound, worker, outbound, and access paths.
-4. [`05_implementation.md`](../05_implementation.md) - quality gates, testing pyramid, and known shortcomings.
-5. [`CONTRIBUTING.md`](../../CONTRIBUTING.md) + [`config_and_cli.md`](../reference/config_and_cli.md).
-6. Hands-on: [`lab_05_build_custom_processor.md`](../labs/lab_05_build_custom_processor.md).
+1. **[Quickstart Guide](quickstart.md)** - build and run all 4 daemons locally.
+2. **[Ch 12 - System Architecture & Decoupled Lifecycles](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)**
+3. **[Ch 13 - Workspace Crates, Tokio Async & Lifecycle FSM](../handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)**
+4. **[Ch 14 - Rust Idioms & End-to-End Code Walkthroughs](../handbook/part5_architecture/ch14_rust_idioms_and_code_walkthroughs.md)** -> [Lab 5](../labs/lab_05_build_custom_processor.md)
+5. **[Ch 15 - Wire Traces, Testing, CI & Roadmap](../handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md)**
+6. **[CONTRIBUTING.md](../../CONTRIBUTING.md)** & **[Configuration & CLI Reference](../reference/config_and_cli.md)**
 
 ---
 
-## Track 4: "Quick Reference While Coding or Debugging"
+## Track 4: Quick Reference While Debugging
 
-Bookmark these single-source lookup tables:
-
-- [`rfc_digest.md`](../reference/rfc_digest.md) - every RFC implemented or planned, section-by-section.
-- [`status_codes.md`](../reference/status_codes.md) - SMTP 3-digit + RFC 3463 enhanced status codes, IMAP responses, POP3 replies.
-- [`config_and_cli.md`](../reference/config_and_cli.md) - every TOML key, `MEGHADUTA__*` env var, and CLI flag.
-- [`08_wire_trace_cookbook.md`](../deep_dives/08_wire_trace_cookbook.md) - copy-pasteable wire dialogs.
-- [`GLOSSARY.md`](../../GLOSSARY.md) - normative Ubiquitous Language definitions.
+- **[RFC Digest](../reference/rfc_digest.md)** - 38 RFCs with exact status.
+- **[Protocol Status Codes](../reference/status_codes.md)** - SMTP, RFC 3463, IMAP, POP3.
+- **[Configuration & CLI Reference](../reference/config_and_cli.md)** - every TOML key, env var, and CLI flag.
+- **[Ch 15 §15.1 Wire-Trace Cookbook](../handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md)**
+- **[GLOSSARY.md](../../GLOSSARY.md)** - normative Ubiquitous Language definitions.

@@ -1,24 +1,603 @@
-//! Rebuildable derived full-text search projection worker (post-v0.1.0 Tantivy target).
+//! Rebuildable, strictly non-authoritative full-text search index projection
+//! backed by Tantivy.
+//!
+//! `meghaduta-search` never acts as the source of truth for mail content or mailbox
+//! membership. If the index directory is deleted or corrupted, it can be completely
+//! rebuilt from canonical [`MailRepository`] and [`MailboxRepository`] storage via
+//! [`rebuild_user_folder`].
 
-/// Placeholder error type for `meghaduta-search`.
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use meghaduta_domain::{DomainError, FolderId, Mail, MailId, MailRepository, MailboxRepository};
+use tantivy::collector::TopDocs;
+use tantivy::directory::MmapDirectory;
+use tantivy::query::{BooleanQuery, Occur, Query, QueryParser, TermQuery};
+use tantivy::schema::{Field, IndexRecordOption, Schema, Value, STORED, STRING, TEXT};
+use tantivy::{doc, Index, IndexReader, IndexWriter, TantivyDocument, Term};
+
+/// Default writer heap buffer size (15 MB).
+const WRITER_MEMORY_BYTES: usize = 15_000_000;
+
+/// Errors returned by search indexing and query operations.
 #[derive(Debug, thiserror::Error)]
-pub enum MeghadutaSearchError {
-    /// Operation not yet implemented in this scaffolded crate.
-    #[error("not yet implemented")]
-    Unimplemented,
+pub enum SearchError {
+    /// Tantivy engine error.
+    #[error("tantivy search error: {0}")]
+    Tantivy(#[from] tantivy::TantivyError),
+
+    /// Filesystem error opening or creating the index directory.
+    #[error("search index io error: {0}")]
+    Io(#[from] std::io::Error),
+
+    /// Blocking worker task panicked or was cancelled.
+    #[error("search blocking task join error: {0}")]
+    Join(String),
+
+    /// Internal writer mutex was poisoned.
+    #[error("search writer lock poisoned")]
+    LockPoisoned,
+
+    /// Underlying canonical storage error during index rebuild.
+    #[error("storage error during search operation: {0}")]
+    Domain(#[from] DomainError),
+}
+
+/// Target field(s) for a [`SearchQuery`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchField {
+    /// Match against the `From` header.
+    From,
+    /// Match against the `To` header.
+    To,
+    /// Match against the `Subject` header.
+    Subject,
+    /// Match against the message body text.
+    Body,
+    /// Match across `From`, `To`, `Subject`, and `Body`.
+    AllText,
+}
+
+/// Canonical projection document indexed for a single message reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchDocument {
+    /// Canonical immutable message identifier.
+    pub mail_id: MailId,
+    /// Owning mailbox user (case-insensitive).
+    pub user: String,
+    /// Owning mailbox folder.
+    pub folder: FolderId,
+    /// Folder-scoped IMAP UID.
+    pub uid: u32,
+    /// Extracted `From` header value.
+    pub from: String,
+    /// Extracted `To` header value.
+    pub to: String,
+    /// Extracted `Subject` header value.
+    pub subject: String,
+    /// Extracted plain message body text.
+    pub body: String,
+}
+
+/// Full-text search query scoped to a single user (and optionally one folder).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchQuery {
+    /// Owning mailbox user.
+    pub user: String,
+    /// Optional folder filter (`None` searches all indexed folders for `user`).
+    pub folder: Option<FolderId>,
+    /// Target field(s).
+    pub field: SearchField,
+    /// User-supplied search query text.
+    pub text: String,
+    /// Maximum hits returned.
+    pub limit: usize,
+}
+
+/// Matching message reference returned by [`SearchIndex::search`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchHit {
+    /// Canonical message identifier.
+    pub mail_id: MailId,
+    /// Folder-scoped IMAP UID recorded when indexed.
+    pub uid: u32,
+    /// Relevance score computed by the search engine.
+    pub score: f32,
+}
+
+/// Rebuildable derived full-text search index port.
+#[async_trait]
+pub trait SearchIndex: Send + Sync {
+    /// Inserts or replaces `doc` in the index and makes it visible to readers.
+    async fn index_document(&self, doc: &SearchDocument) -> Result<(), SearchError>;
+
+    /// Removes the indexed document for `(user, folder, mail_id)`.
+    async fn remove_mail(
+        &self,
+        user: &str,
+        folder: &FolderId,
+        mail_id: &MailId,
+    ) -> Result<(), SearchError>;
+
+    /// Clears all documents from the index.
+    async fn clear(&self) -> Result<(), SearchError>;
+
+    /// Executes a full-text [`SearchQuery`] scoped to `query.user`.
+    async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, SearchError>;
+}
+
+#[derive(Clone, Copy)]
+struct SchemaFields {
+    doc_key: Field,
+    user: Field,
+    folder: Field,
+    mail_id: Field,
+    uid: Field,
+    from: Field,
+    to: Field,
+    subject: Field,
+    body: Field,
+}
+
+fn build_schema() -> (Schema, SchemaFields) {
+    let mut builder = Schema::builder();
+    let doc_key = builder.add_text_field("doc_key", STRING | STORED);
+    let user = builder.add_text_field("user", STRING);
+    let folder = builder.add_text_field("folder", STRING);
+    let mail_id = builder.add_text_field("mail_id", STRING | STORED);
+    let uid = builder.add_u64_field("uid", STORED);
+    let from = builder.add_text_field("from", TEXT);
+    let to = builder.add_text_field("to", TEXT);
+    let subject = builder.add_text_field("subject", TEXT);
+    let body = builder.add_text_field("body", TEXT);
+    let schema = builder.build();
+    (
+        schema,
+        SchemaFields {
+            doc_key,
+            user,
+            folder,
+            mail_id,
+            uid,
+            from,
+            to,
+            subject,
+            body,
+        },
+    )
+}
+
+fn make_doc_key(user: &str, folder: &FolderId, mail_id: &MailId) -> String {
+    format!(
+        "{}\x1f{}\x1f{}",
+        user.to_ascii_lowercase(),
+        folder.as_str(),
+        mail_id
+    )
+}
+
+/// In-process Tantivy-backed [`SearchIndex`].
+#[derive(Clone)]
+pub struct TantivySearchIndex {
+    index: Index,
+    reader: IndexReader,
+    writer: Arc<Mutex<IndexWriter>>,
+    fields: SchemaFields,
+}
+
+impl std::fmt::Debug for TantivySearchIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TantivySearchIndex").finish()
+    }
+}
+
+impl TantivySearchIndex {
+    /// Opens an existing Tantivy index at `path`, or initializes a new one if absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] if the directory cannot be created or the index fails to open.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, SearchError> {
+        let dir_path = path.as_ref();
+        std::fs::create_dir_all(dir_path)?;
+        let (schema, fields) = build_schema();
+        let mmap_dir = MmapDirectory::open(dir_path).map_err(tantivy::TantivyError::from)?;
+        let index = if Index::exists(&mmap_dir).map_err(tantivy::TantivyError::from)? {
+            Index::open(mmap_dir)?
+        } else {
+            Index::create(mmap_dir, schema, tantivy::IndexSettings::default())?
+        };
+        Self::from_index(index, fields)
+    }
+
+    /// Creates an isolated in-memory Tantivy index for deterministic tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] if initializing the RAM index or writer fails.
+    pub fn open_in_memory() -> Result<Self, SearchError> {
+        let (schema, fields) = build_schema();
+        let index = Index::create_in_ram(schema);
+        Self::from_index(index, fields)
+    }
+
+    fn from_index(index: Index, fields: SchemaFields) -> Result<Self, SearchError> {
+        let writer = index.writer(WRITER_MEMORY_BYTES)?;
+        let reader = index.reader()?;
+        Ok(Self {
+            index,
+            reader,
+            writer: Arc::new(Mutex::new(writer)),
+            fields,
+        })
+    }
+}
+
+#[async_trait]
+impl SearchIndex for TantivySearchIndex {
+    async fn index_document(&self, document: &SearchDocument) -> Result<(), SearchError> {
+        let doc_owned = document.clone();
+        let writer = Arc::clone(&self.writer);
+        let reader = self.reader.clone();
+        let fields = self.fields;
+        tokio::task::spawn_blocking(move || {
+            let mut w = writer.lock().map_err(|_| SearchError::LockPoisoned)?;
+            let user_norm = doc_owned.user.to_ascii_lowercase();
+            let key = make_doc_key(&user_norm, &doc_owned.folder, &doc_owned.mail_id);
+            w.delete_term(Term::from_field_text(fields.doc_key, &key));
+            w.add_document(doc!(
+                fields.doc_key => key,
+                fields.user => user_norm,
+                fields.folder => doc_owned.folder.as_str().to_string(),
+                fields.mail_id => doc_owned.mail_id.to_string(),
+                fields.uid => u64::from(doc_owned.uid),
+                fields.from => doc_owned.from,
+                fields.to => doc_owned.to,
+                fields.subject => doc_owned.subject,
+                fields.body => doc_owned.body,
+            ))?;
+            w.commit()?;
+            reader.reload()?;
+            Ok::<(), SearchError>(())
+        })
+        .await
+        .map_err(|err| SearchError::Join(err.to_string()))?
+    }
+
+    async fn remove_mail(
+        &self,
+        user: &str,
+        folder: &FolderId,
+        mail_id: &MailId,
+    ) -> Result<(), SearchError> {
+        let key = make_doc_key(user, folder, mail_id);
+        let writer = Arc::clone(&self.writer);
+        let reader = self.reader.clone();
+        let key_field = self.fields.doc_key;
+        tokio::task::spawn_blocking(move || {
+            let mut w = writer.lock().map_err(|_| SearchError::LockPoisoned)?;
+            w.delete_term(Term::from_field_text(key_field, &key));
+            w.commit()?;
+            reader.reload()?;
+            Ok::<(), SearchError>(())
+        })
+        .await
+        .map_err(|err| SearchError::Join(err.to_string()))?
+    }
+
+    async fn clear(&self) -> Result<(), SearchError> {
+        let writer = Arc::clone(&self.writer);
+        let reader = self.reader.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut w = writer.lock().map_err(|_| SearchError::LockPoisoned)?;
+            w.delete_all_documents()?;
+            w.commit()?;
+            reader.reload()?;
+            Ok::<(), SearchError>(())
+        })
+        .await
+        .map_err(|err| SearchError::Join(err.to_string()))?
+    }
+
+    async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, SearchError> {
+        let trimmed = query.text.trim();
+        if trimmed.is_empty() || query.limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let index = self.index.clone();
+        let reader = self.reader.clone();
+        let fields = self.fields;
+        let user_norm = query.user.to_ascii_lowercase();
+        let folder_filter = query.folder.as_ref().map(|f| f.as_str().to_string());
+        let search_field = query.field;
+        let query_text = trimmed.to_string();
+        let limit = query.limit;
+
+        tokio::task::spawn_blocking(move || {
+            let searcher = reader.searcher();
+            let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
+                Occur::Must,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(fields.user, &user_norm),
+                    IndexRecordOption::Basic,
+                )),
+            )];
+            if let Some(folder_name) = folder_filter {
+                clauses.push((
+                    Occur::Must,
+                    Box::new(TermQuery::new(
+                        Term::from_field_text(fields.folder, &folder_name),
+                        IndexRecordOption::Basic,
+                    )),
+                ));
+            }
+
+            let target_fields = match search_field {
+                SearchField::From => vec![fields.from],
+                SearchField::To => vec![fields.to],
+                SearchField::Subject => vec![fields.subject],
+                SearchField::Body => vec![fields.body],
+                SearchField::AllText => {
+                    vec![fields.from, fields.to, fields.subject, fields.body]
+                }
+            };
+            let parser = QueryParser::for_index(&index, target_fields);
+            let (text_query, _errors) = parser.parse_query_lenient(&query_text);
+            clauses.push((Occur::Must, text_query));
+
+            let combined = BooleanQuery::new(clauses);
+            let top_docs =
+                searcher.search(&combined, &TopDocs::with_limit(limit).order_by_score())?;
+            let mut hits = Vec::with_capacity(top_docs.len());
+            for (score, addr) in top_docs {
+                let doc: TantivyDocument = searcher.doc(addr)?;
+                let Some(mail_id_str) = doc.get_first(fields.mail_id).and_then(|v| v.as_str())
+                else {
+                    continue;
+                };
+                let Ok(mail_id) = MailId::parse(mail_id_str) else {
+                    continue;
+                };
+                let uid_u64 = doc
+                    .get_first(fields.uid)
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                hits.push(SearchHit {
+                    mail_id,
+                    uid: u32::try_from(uid_u64).unwrap_or(u32::MAX),
+                    score,
+                });
+            }
+            Ok::<Vec<SearchHit>, SearchError>(hits)
+        })
+        .await
+        .map_err(|err| SearchError::Join(err.to_string()))?
+    }
+}
+
+/// Extracts a [`SearchDocument`] from a canonical [`Mail`] by parsing RFC 5322 headers
+/// (`From`, `To`, `Subject`) and decoding UTF-8 lossily for the body.
+#[must_use]
+pub fn extract_search_document(
+    user: &str,
+    folder: &FolderId,
+    uid: u32,
+    mail: &Mail,
+) -> SearchDocument {
+    let raw = String::from_utf8_lossy(mail.message.as_slice());
+    let (headers_raw, body_raw) = split_headers_and_body(&raw);
+    let mut from = String::new();
+    let mut to = String::new();
+    let mut subject = String::new();
+
+    for (name, value) in parse_unfolded_headers(headers_raw) {
+        if name.eq_ignore_ascii_case("from") {
+            if !from.is_empty() {
+                from.push(' ');
+            }
+            from.push_str(&value);
+        } else if name.eq_ignore_ascii_case("to") {
+            if !to.is_empty() {
+                to.push(' ');
+            }
+            to.push_str(&value);
+        } else if name.eq_ignore_ascii_case("subject") {
+            if !subject.is_empty() {
+                subject.push(' ');
+            }
+            subject.push_str(&value);
+        }
+    }
+
+    SearchDocument {
+        mail_id: mail.id,
+        user: user.to_string(),
+        folder: folder.clone(),
+        uid,
+        from,
+        to,
+        subject,
+        body: body_raw.to_string(),
+    }
+}
+
+fn split_headers_and_body(raw: &str) -> (&str, &str) {
+    if let Some(pos) = raw.find("\r\n\r\n") {
+        (&raw[..pos], &raw[pos + 4..])
+    } else if let Some(pos) = raw.find("\n\n") {
+        (&raw[..pos], &raw[pos + 2..])
+    } else {
+        (raw, "")
+    }
+}
+
+fn parse_unfolded_headers(headers_raw: &str) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for line in headers_raw.lines() {
+        let trimmed_line = line.trim_end_matches('\r');
+        if trimmed_line.starts_with(' ') || trimmed_line.starts_with('\t') {
+            if let Some((_, val)) = headers.last_mut() {
+                val.push(' ');
+                val.push_str(trimmed_line.trim());
+            }
+            continue;
+        }
+        if let Some((name, val)) = trimmed_line.split_once(':') {
+            headers.push((name.trim().to_string(), val.trim().to_string()));
+        }
+    }
+    headers
+}
+
+/// Rebuilds the search index for a single `(user, folder)` pair from canonical storage.
+///
+/// # Errors
+///
+/// Returns [`SearchError`] if listing references, loading payloads, or indexing fails.
+pub async fn rebuild_user_folder(
+    index: &dyn SearchIndex,
+    mail_repo: &dyn MailRepository,
+    mailbox_repo: &dyn MailboxRepository,
+    user: &str,
+    folder: &FolderId,
+) -> Result<usize, SearchError> {
+    let refs = mailbox_repo.list_references(user, folder).await?;
+    let mut count = 0usize;
+    for msg_ref in refs {
+        let mail = mail_repo.load(&msg_ref.mail_id).await?;
+        let doc = extract_search_document(user, folder, msg_ref.uid.get(), &mail);
+        index.index_document(&doc).await?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Returns the crate identifier for smoke testing.
+#[must_use]
 pub fn crate_name() -> &'static str {
     "meghaduta-search"
 }
 
 #[cfg(test)]
 mod tests {
+    use bytes::Bytes;
+    use meghaduta_domain::{EmailAddress, Envelope, ForwardPath, Hostname, Message, ReversePath};
+
     use super::*;
 
-    #[test]
-    fn smoke_test() {
-        assert_eq!(crate_name(), "meghaduta-search");
+    fn sample_mail(raw: &'static [u8]) -> Result<Mail, DomainError> {
+        let ehlo = Hostname::parse("mx1.example.com")?;
+        let rcpt = ForwardPath::new(EmailAddress::parse("alice@example.org")?);
+        let env = Envelope::new(ReversePath::Null, vec![rcpt], ehlo, 100)?;
+        Ok(Mail::new(env, Message::from_bytes(Bytes::from_static(raw))))
+    }
+
+    #[tokio::test]
+    async fn tantivy_index_search_user_isolation_and_removal(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let idx = TantivySearchIndex::open_in_memory()?;
+        let inbox = FolderId::inbox();
+        let sent = FolderId::parse("Sent")?;
+
+        let m1 = sample_mail(
+            b"From: bob@example.net\r\nTo: alice@example.org\r\nSubject: Rust async\r\n  deep dive\r\n\r\nTantivy makes email search blazing fast.",
+        )?;
+        let m2 = sample_mail(
+            b"From: carol@example.net\r\nTo: alice@example.org\r\nSubject: Quarterly report\r\n\r\nNothing about systems programming here.",
+        )?;
+        let m3 = sample_mail(
+            b"From: bob@example.net\r\nTo: dave@example.org\r\nSubject: Rust async\r\n\r\nPrivate mail for Dave.",
+        )?;
+
+        idx.index_document(&extract_search_document("alice", &inbox, 1, &m1))
+            .await?;
+        idx.index_document(&extract_search_document("alice", &sent, 2, &m2))
+            .await?;
+        idx.index_document(&extract_search_document("dave", &inbox, 1, &m3))
+            .await?;
+
+        // Subject query hits only Alice's message (user isolation enforced).
+        let hits = idx
+            .search(&SearchQuery {
+                user: "alice".to_string(),
+                folder: Some(inbox.clone()),
+                field: SearchField::Subject,
+                text: "deep dive".to_string(),
+                limit: 10,
+            })
+            .await?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].mail_id, m1.id);
+        assert_eq!(hits[0].uid, 1);
+
+        // Body query.
+        let body_hits = idx
+            .search(&SearchQuery {
+                user: "alice".to_string(),
+                folder: None,
+                field: SearchField::Body,
+                text: "blazing".to_string(),
+                limit: 10,
+            })
+            .await?;
+        assert_eq!(body_hits.len(), 1);
+        assert_eq!(body_hits[0].mail_id, m1.id);
+
+        // From query.
+        let from_hits = idx
+            .search(&SearchQuery {
+                user: "alice".to_string(),
+                folder: Some(sent),
+                field: SearchField::From,
+                text: "carol".to_string(),
+                limit: 10,
+            })
+            .await?;
+        assert_eq!(from_hits.len(), 1);
+        assert_eq!(from_hits[0].mail_id, m2.id);
+
+        // Removal works idempotently.
+        idx.remove_mail("alice", &inbox, &m1.id).await?;
+        let after_del = idx
+            .search(&SearchQuery {
+                user: "alice".to_string(),
+                folder: Some(inbox),
+                field: SearchField::AllText,
+                text: "tantivy".to_string(),
+                limit: 10,
+            })
+            .await?;
+        assert!(after_del.is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tantivy_disk_index_persists_across_reopen() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("meghaduta_search_{}", MailId::new()));
+        let inbox = FolderId::inbox();
+        let mail = sample_mail(b"From: a@b.com\r\nSubject: Persist check\r\n\r\nHello disk")?;
+        {
+            let idx = TantivySearchIndex::open(&dir)?;
+            idx.index_document(&extract_search_document("alice", &inbox, 7, &mail))
+                .await?;
+        }
+        let reopened = TantivySearchIndex::open(&dir)?;
+        let hits = reopened
+            .search(&SearchQuery {
+                user: "alice".to_string(),
+                folder: Some(inbox),
+                field: SearchField::Subject,
+                text: "persist".to_string(),
+                limit: 10,
+            })
+            .await?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].mail_id, mail.id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

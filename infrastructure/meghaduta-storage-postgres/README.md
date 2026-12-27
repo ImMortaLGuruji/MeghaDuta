@@ -12,7 +12,7 @@ Placeholder crate reserving the Layer 5 adapter for clustered PostgreSQL reposit
 
 **Primary exports / interface:** `MeghadutaStoragePostgresError`, `crate_name` (stub)
 
-See `src/` for full rustdoc documentation and the companion guide: [docs/05_implementation.md](../../docs/05_implementation.md).
+See `src/` for full rustdoc documentation and the companion guide: [Ch 15 - Wire Traces, CI & Roadmap](../../docs/handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md).
 
 ---
 
@@ -40,5 +40,5 @@ cargo test -p meghaduta-storage-postgres
 ## RFC & Architecture References
 
 - **RFCs:** N/A
-- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Full Crate Architecture:** [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

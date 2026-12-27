@@ -17,14 +17,14 @@ Every line of code and documentation in MeghaDūta must satisfy two foundational
 
 ## Canonical Reading Order for Contributors
 
-Before contributing, read the core documentation suite in order:
+Before contributing, read the unified sequential handbook ([`docs/INDEX.md`](docs/INDEX.md)):
 
-1. [`docs/01_understanding_email.md`](docs/01_understanding_email.md)
-2. [`docs/02_history.md`](docs/02_history.md)
-3. [`docs/03_architecture.md`](docs/03_architecture.md)
-4. [`docs/04_crates.md`](docs/04_crates.md)
-5. [`docs/05_implementation.md`](docs/05_implementation.md)
-6. [`docs/adr/`](docs/adr/)
+1. **Part I (Foundations):** [Ch 01 - Anatomy of Internet Email](docs/handbook/part1_foundations/ch01_anatomy_of_internet_email.md), [Ch 02 - History & Evolution](docs/handbook/part1_foundations/ch02_history_and_protocol_evolution.md)
+2. **Part II (Protocols):** [Ch 03 - SMTP](docs/handbook/part2_protocols/ch03_message_format_and_smtp.md) through [Ch 06 - IMAP/POP3](docs/handbook/part2_protocols/ch06_imap_idle_and_pop3.md)
+3. **Part III (Security):** [Ch 07 - TLS & Secrets](docs/handbook/part3_security/ch07_transport_crypto_and_secrets.md), [Ch 08 - SPF/DKIM/DMARC](docs/handbook/part3_security/ch08_spf_dkim_dmarc_and_arc.md)
+4. **Part IV (Storage & Search):** [Ch 09 - Maildir++](docs/handbook/part4_storage/ch09_posix_durability_and_maildir.md) through [Ch 11 - Tantivy](docs/handbook/part4_storage/ch11_full_text_search_with_tantivy.md)
+5. **Part V (Architecture & Rust):** [Ch 12](docs/handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md) through [Ch 14](docs/handbook/part5_architecture/ch14_rust_idioms_and_code_walkthroughs.md)
+6. **Part VI (Verification) & ADRs:** [Ch 15](docs/handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md) & [`docs/adr/`](docs/adr/)
 
 Consult [`GLOSSARY.md`](GLOSSARY.md) for normative Ubiquitous Language terms (`Mail`, `Mailbox`, `Metadata`, `Delivery`, `Queue`, `Scheduler`).
 

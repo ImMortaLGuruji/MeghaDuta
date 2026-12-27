@@ -6,6 +6,7 @@
 //! `$SPOOL_DIR/queue/` + `$SPOOL_DIR/delivery/` repositories.
 
 mod atomic;
+pub mod blob_store;
 pub mod delivery_repo;
 pub mod mail_repo;
 pub mod mailbox_repo;
@@ -14,6 +15,7 @@ pub mod queue_repo;
 
 use std::path::PathBuf;
 
+pub use blob_store::{sha256_hex, FilesystemBlobStore};
 pub use delivery_repo::FilesystemDeliveryRepository;
 pub use mail_repo::MaildirMailRepository;
 pub use mailbox_repo::MaildirMailboxRepository;
@@ -165,6 +167,27 @@ mod tests {
         assert!(repo.list_due(10).await?.is_empty());
 
         let _ = tokio::fs::remove_dir_all(&spool).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn filesystem_blob_store_deduplicates_identical_payloads() -> Result<(), DomainError> {
+        use meghaduta_domain::BlobStore;
+        let dir = std::env::temp_dir().join(format!("meghaduta_blobs_{}", MailId::new()));
+        let store = FilesystemBlobStore::new(dir.clone());
+        let data = b"identical pdf attachment bytes";
+
+        let h1 = store.put_blob(data).await?;
+        let h2 = store.put_blob(data).await?;
+        assert_eq!(h1, h2);
+        assert!(store.exists(&h1).await?);
+        assert_eq!(store.get_blob(&h1).await?, data);
+        assert!(matches!(
+            store.get_blob("../bad").await,
+            Err(DomainError::UnsafeIdentifier { .. })
+        ));
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
         Ok(())
     }
 }

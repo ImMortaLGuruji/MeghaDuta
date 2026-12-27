@@ -78,8 +78,8 @@ Every decoder and streaming parser enforces RFC 2119 upper bounds:
 
 ### Cross-References
 
-- [System Architecture §2.2 ("Parse, Don't Validate")](../03_architecture.md#22-parse-dont-validate)
-- [System Architecture §9 (Trust Boundaries)](../03_architecture.md#9-trust-boundaries)
-- [System Architecture §17.2 (Wire Framing & Framing Invariants)](../03_architecture.md#172-wire-framing--framing-invariants)
-- [System Architecture §18.2 (Parser Bomb Mitigations)](../03_architecture.md#182-parser-bomb-mitigations)
-- [System Architecture §18 (Security Architecture)](../03_architecture.md#18-security-architecture)
+- [System Architecture §2.2 ("Parse, Don't Validate")](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §9 (Trust Boundaries)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §17.2 (Wire Framing & Framing Invariants)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §18.2 (Parser Bomb Mitigations)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §18 (Security Architecture)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)

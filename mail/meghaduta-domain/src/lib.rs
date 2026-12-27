@@ -9,6 +9,7 @@
 
 pub mod auth_processors;
 pub mod delivery;
+pub mod dkim_crypto;
 pub mod error;
 pub mod events;
 pub mod ids;
@@ -21,6 +22,7 @@ pub mod value_objects;
 
 pub use auth_processors::{DkimProcessor, DmarcProcessor, SpfProcessor};
 pub use delivery::{Delivery, DeliveryStatus, RetryPolicy};
+pub use dkim_crypto::RingDkimVerifier;
 pub use error::DomainError;
 pub use events::{DomainEvent, MailEventPayload};
 pub use ids::{DeliveryId, FolderId, MailId, Uid, UidValidity};
@@ -28,8 +30,8 @@ pub use mail::{Envelope, Mail, Message, DEFAULT_MAX_RECIPIENTS};
 pub use mailbox::{Flag, FlagSet, FolderInfo, MessageReference};
 pub use metadata::{AuthVerdict, MailMetadata};
 pub use ports::{
-    DeliveryRepository, DnsResolver, MailRepository, MailboxRepository, MetadataRepository,
-    MxRecord,
+    AttachmentBlobRef, BlobStore, DeliveryRepository, DnsResolver, MailRepository,
+    MailboxLockRepository, MailboxRepository, MetadataRepository, MxRecord,
 };
 pub use processor::{MailProcessor, ProcessingContext, ProcessorOutcome, ProcessorOutput};
 pub use value_objects::{

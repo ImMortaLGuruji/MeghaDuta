@@ -30,4 +30,4 @@ Pre-release review of the v0.1.0 implementation uncovered two critical security 
 - Forged `DKIM-Signature` headers can no longer bypass DMARC `p=reject`.
 - Port 25 cannot be abused as an open relay.
 - Messages are never acknowledged with `250 OK` unless both payload and `ProcessingJob` are durably persisted.
-- Follow-up milestone: implement a `ring`-backed `DkimSignatureVerifier` (RSA-SHA256 + Ed25519) in Layer 5 (`infrastructure/`) so legitimate DKIM-signed mail earns `AuthVerdict::Pass`.
+- Follow-up milestone: **Completed in `v0.2.0`** via `meghaduta_domain::RingDkimVerifier` (`rsa-sha256` >= 2048-bit + `ed25519-sha256`), wired into `smtpd` via `DmarcProcessor::with_verifier`. `DkimProcessor::new` remains fail-closed when no verifier is attached.

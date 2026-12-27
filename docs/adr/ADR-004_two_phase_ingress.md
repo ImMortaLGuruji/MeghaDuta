@@ -88,7 +88,7 @@ sequenceDiagram
 
 ### Cross-References
 
-- [System Architecture §10.1 (Two-Phase Ingress Execution Model)](../03_architecture.md#101-two-phase-ingress-execution-model)
-- [System Architecture §15 (Mail Flow Pipeline)](../03_architecture.md#15-mail-flow-pipeline)
-- [Understanding Email §5 (Cryptographic Invariants & Authentication Protocols)](../01_understanding_email.md#chapter-5--cryptographic-invariants--authentication-protocols)
-- [Crate Architecture §1 (meghaduta-smtp)](../04_crates.md#1-meghaduta-smtp)
+- [System Architecture §10.1 (Two-Phase Ingress Execution Model)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §15 (Mail Flow Pipeline)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [Understanding Email §5 (Cryptographic Invariants & Authentication Protocols)](../handbook/part1_foundations/ch01_anatomy_of_internet_email.md)
+- [Crate Architecture §1 (meghaduta-smtp)](../handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)

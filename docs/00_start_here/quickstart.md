@@ -227,4 +227,4 @@ Because `RSET` cleared the deletion mark before `QUIT`, the message remains in `
 
 - Walk through [`reading_tracks.md`](reading_tracks.md) to pick a structured learning path.
 - Try the hands-on exercises in [`docs/labs/`](../labs/lab_01_raw_smtp_and_framing.md).
-- Read [`docs/deep_dives/08_wire_trace_cookbook.md`](../deep_dives/08_wire_trace_cookbook.md) for annotated protocol transcripts.
+- Read [Ch 15 §15.1 - Wire-Trace Cookbook](../handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md) for annotated protocol transcripts.

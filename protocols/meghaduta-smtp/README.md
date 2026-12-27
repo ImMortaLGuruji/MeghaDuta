@@ -12,7 +12,7 @@ RFC 5321/6409 SMTP server state machine, anti-smuggling `SmtpCodec`, `STARTTLS` 
 
 **Primary exports / interface:** `SmtpServer`, `SmtpSession`, `SmtpConfig`, `SmtpListenerMode`, `SmtpCodec`, `CodecMode`, `SmtpFrame`, `SmtpCommand`, `IngressNotifier`, `SmtpError`
 
-See `src/` for full rustdoc documentation and the companion guide: [docs/deep_dives/01_rfc5322_and_smtp_reference.md](../../docs/deep_dives/01_rfc5322_and_smtp_reference.md).
+See `src/` for full rustdoc documentation and the companion guide: [Ch 03 - Message Format & SMTP](../../docs/handbook/part2_protocols/ch03_message_format_and_smtp.md).
 
 ---
 
@@ -43,5 +43,5 @@ cargo test -p meghaduta-smtp
 ## RFC & Architecture References
 
 - **RFCs:** RFC 5321, RFC 6409, RFC 3207, RFC 4954, RFC 4616, RFC 1870, RFC 8314
-- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Full Crate Architecture:** [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

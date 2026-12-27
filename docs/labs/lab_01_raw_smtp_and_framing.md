@@ -1,61 +1,94 @@
-# Lab 1 - Drive Raw SMTP & Test Anti-Smuggling Defenses
+# Lab 1 - Raw SMTP, Dot-Stuffing & Smuggling Defense
 
-**Goal:** Experience SMTP framing, dot-stuffing, anti-open-relay checks, and bare-`<LF>` rejection firsthand against a running `smtpd`.  
-**Prerequisites:** Completed [`quickstart.md`](../00_start_here/quickstart.md) with `smtpd` listening on `127.0.0.1:2525`.
+> **Previous:** [Chapter 15 - Wire Traces, Testing, CI & Roadmap](../handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md) | **Next:** [Lab 2 - SPF, DKIM & DMARC Audit](lab_02_spf_dkim_dmarc_audit.md)  
+> **Companion Reading:** [Chapter 3 - Message Format & SMTP](../handbook/part2_protocols/ch03_message_format_and_smtp.md)
+
+**Time:** 20 minutes | **Goal:** Drive raw RFC 5321 wire commands by hand and verify dot-unstuffing, open-relay denial, bare-`<LF>` rejection, and consecutive-error disconnect.
 
 ---
 
-## Step 1: Valid Dot-Stuffed Transaction
+## Setup
 
-Run `nc -C 127.0.0.1 2525` (`-C` sends `<CRLF>`):
+Start `smtpd` on an unprivileged port using a minimal local config (no TLS required for Port 25 relay tests):
 
-```smtp
-EHLO lab1.local
+```sh
+cargo run -p smtpd -- --config config.toml --port-relay 2525
+```
+
+Ensure `local_domains = ["local.test"]` in `config.toml`.
+
+---
+
+## Exercise 1: Valid Dot-Stuffed Delivery
+
+Connect with `nc -C 127.0.0.1 2525` (`-C` sends `<CRLF>` line endings):
+
+```text
+EHLO learner.test
 MAIL FROM:<alice@example.org>
-RCPT TO:<alice@example.test>
+RCPT TO:<bob@local.test>
 DATA
 From: alice@example.org
-To: alice@example.test
-Subject: Dot-stuffing Lab
+To: bob@local.test
+Subject: Dot stuffing lab
 
 Line 1
-..Line 2 starts with one dot
-...Line 3 starts with two dots
+..Starts with one dot
+...Starts with two dots
 .
 QUIT
 ```
 
-**Verify on disk:** Open the new `.eml` file under `local-run/maildir/mail/new/`. Confirm:
+**Expected:** Server returns `250 2.0.0 OK` after `.\r\n`. Inspect the stored `.eml` file under `maildir_root/mail/` and verify the leading dot was stripped once (`..` -> `.`, `...` -> `..`).
 
-- `..Line 2` became `.Line 2`
-- `...Line 3` became `..Line 3`
-- The terminating `.\r\n` was stripped.
+---
 
-## Step 2: Test Open-Relay Rejection
+## Exercise 2: Open-Relay Denial
 
-```smtp
-EHLO lab1.local
-MAIL FROM:<alice@example.org>
-RCPT TO:<target@not-my-domain.example>
+Reconnect and try relaying to a domain _not_ in `local_domains`:
+
+```text
+EHLO stranger.test
+MAIL FROM:<spammer@evil.example>
+RCPT TO:<victim@other.example>
+QUIT
 ```
 
-Expected: `550 5.7.1 Relaying denied`.
+**Expected:** `550 5.7.1 Relaying denied` (implemented in `protocols/meghaduta-smtp/src/session.rs`).
 
-## Step 3: Trigger Bare-`<LF>` Smuggling Rejection
+---
+
+## Exercise 3: Bare-`<LF>` SMTP Smuggling Attempt
+
+Use Python to transmit raw bytes containing `\n` without `\r`:
 
 ```sh
-printf 'NOOP\n' | nc 127.0.0.1 2525
+python3 -c '
+import socket
+s = socket.create_connection(("127.0.0.1", 2525))
+print(s.recv(1024).decode())
+for cmd in [b"EHLO test\r\n", b"MAIL FROM:<a@b.test>\r\n", b"RCPT TO:<bob@local.test>\r\n", b"DATA\r\n"]:
+    s.sendall(cmd); print(s.recv(1024).decode())
+s.sendall(b"Subject: smuggle\n.\n")
+print(s.recv(1024).decode())
+'
 ```
 
-Expected: `500 5.5.2 Bare CR/LF or NUL not allowed`, followed by immediate connection close.
+**Expected:** `500 5.5.2` bare-`<LF>` syntax error.
 
-## Step 4: Trigger `BDAT` Rejection & `MAX_CONSECUTIVE_ERRORS`
+---
 
-Send `BDAT 5\r\n` → expect `502 5.5.1 BDAT/CHUNKING not supported`.  
-Then send 5 unrecognized commands (`FOO\r\n` × 5) → on the 5th error, expect `421 4.7.0 Too many syntax or policy errors; closing`.
+## Exercise 4: Consecutive Error Disconnect
 
-## Reflection Questions
+Send invalid verbs repeatedly (`FOO\r\n`) on one TCP session. Observe `smtpd` closing the connection once the error threshold is reached (slowing down probing/brute-force clients).
 
-1. Why must `SmtpCodec` reject bare `<LF>` even _before_ `DATA` begins?
-2. Why does `EHLO` repeat `-` on intermediate lines and a space on the final line?
-3. What happens in `SmtpSession` if `MAIL FROM` advertises `SIZE=999999999`?
+---
+
+## Check Your Understanding (with Answers)
+
+1. **Why does `-C` matter in `nc -C`?**
+   - _Answer:_ Without `-C`, Unix `nc` sends bare `\n`, which `SmtpCodec` strictly rejects to block SMTP smuggling.
+2. **What happens if `DATA` hits a queue enqueue failure?**
+   - _Answer:_ `smtpd` deletes the just-stored `.eml` file and replies `451 4.3.0` (fail-closed Two-Phase Ingress) instead of emitting a false `250 OK`.
+3. **Why does `smtpd` allow `MAIL FROM:<alice@example.org>` on Port 25 without `AUTH`?**
+   - _Answer:_ Port 25 receives mail from remote MTAs across the open Internet; sender identity is checked via SPF/DKIM/DMARC rather than human passwords.

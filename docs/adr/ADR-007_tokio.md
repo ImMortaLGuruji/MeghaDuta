@@ -47,6 +47,6 @@ Rust intentionally omits a built-in async runtime from its standard library. A f
 
 ### Cross-References
 
-- [System Architecture §2 (Architectural Philosophy)](../03_architecture.md#2-architectural-philosophy)
-- [System Architecture §17 (Network Architecture)](../03_architecture.md#17-network-architecture)
-- [System Architecture §24 (Architectural Decision Records)](../03_architecture.md#24-architectural-decision-records)
+- [System Architecture §2 (Architectural Philosophy)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §17 (Network Architecture)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §24 (Architectural Decision Records)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)

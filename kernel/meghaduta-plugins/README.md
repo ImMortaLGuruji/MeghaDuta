@@ -12,7 +12,7 @@ Compile-time SPI `PluginRegistry` for statically compiled extensions with panic 
 
 **Primary exports / interface:** `Plugin`, `PluginMetadata`, `PluginRegistry`, `PluginError`
 
-See `src/` for full rustdoc documentation and the companion guide: [docs/04_crates.md](../../docs/04_crates.md).
+See `src/` for full rustdoc documentation and the companion guide: [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md).
 
 ---
 
@@ -41,5 +41,5 @@ cargo test -p meghaduta-plugins
 ## RFC & Architecture References
 
 - **RFCs:** N/A
-- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Full Crate Architecture:** [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

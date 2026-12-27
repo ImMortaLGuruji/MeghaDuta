@@ -9,6 +9,7 @@ use meghaduta_domain::{
 };
 use meghaduta_events::{recv_event, EventBus};
 use meghaduta_networking::TlsConfig;
+use meghaduta_search::{extract_search_document, SearchField, SearchIndex, SearchQuery};
 use meghaduta_security::{AuthVerifier, CryptoPolicy, SecurityError};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
@@ -62,6 +63,8 @@ pub struct ImapSession {
     mailbox_repo: Arc<dyn MailboxRepository>,
     auth_verifier: Arc<dyn AuthVerifier>,
     event_bus: EventBus<MailEventPayload>,
+    search_index: Option<Arc<dyn SearchIndex>>,
+    idle_poll_interval: Duration,
 }
 
 impl ImapSession {
@@ -83,7 +86,23 @@ impl ImapSession {
             mailbox_repo,
             auth_verifier,
             event_bus,
+            search_index: None,
+            idle_poll_interval: Duration::from_secs(2),
         }
+    }
+
+    /// Attaches an optional derived [`SearchIndex`] (e.g., Tantivy) for `SEARCH`.
+    #[must_use]
+    pub fn with_search_index(mut self, index: Arc<dyn SearchIndex>) -> Self {
+        self.search_index = Some(index);
+        self
+    }
+
+    /// Configures the cross-process `IDLE` polling interval for detecting external deliveries.
+    #[must_use]
+    pub fn with_idle_poll_interval(mut self, interval: Duration) -> Self {
+        self.idle_poll_interval = interval;
+        self
     }
 
     /// Drives the IMAP session over `stream` until `LOGOUT` or EOF.
@@ -312,9 +331,16 @@ impl ImapSession {
             u32::try_from(refs.len()).unwrap_or(u32::MAX)
         };
 
-        let wants_body = items.contains("BODY") || items.contains("RFC822");
+        let wants_body = items.contains("BODY[]")
+            || items.contains("BODY.PEEK[]")
+            || items.contains("RFC822") && !items.contains("RFC822.SIZE")
+            || (items.contains("BODY[") && !items.contains("BODY[HEADER]"))
+            || (items.contains("BODY.PEEK[") && !items.contains("BODY.PEEK[HEADER]"));
+        let wants_header = items.contains("BODY[HEADER]") || items.contains("BODY.PEEK[HEADER]");
+        let wants_bodystructure = items.contains("BODYSTRUCTURE");
         let is_peek = items.contains("BODY.PEEK");
         let wants_size = items.contains("RFC822.SIZE");
+        let partial_range = parse_partial_range(items);
 
         for (idx, msg_ref) in refs.iter().enumerate() {
             let seq = u32::try_from(idx + 1).unwrap_or(u32::MAX);
@@ -324,7 +350,11 @@ impl ImapSession {
             }
 
             let mut current_flags = msg_ref.flags.clone();
-            if wants_body && !is_peek && !*read_only && !current_flags.contains(&Flag::Seen) {
+            if (wants_body || wants_header)
+                && !is_peek
+                && !*read_only
+                && !current_flags.contains(&Flag::Seen)
+            {
                 current_flags.insert(Flag::Seen);
                 let _ = self
                     .mailbox_repo
@@ -332,26 +362,50 @@ impl ImapSession {
                     .await;
             }
             let flags_str = format_flags(&current_flags);
-            if wants_body || wants_size {
+            if wants_body || wants_header || wants_size || wants_bodystructure {
                 let mail = self.mail_repo.load(&msg_ref.mail_id).await?;
                 let raw = mail.message.as_slice();
-                if wants_body {
-                    let header = format!(
-                        "* {seq} FETCH (UID {} FLAGS ({flags_str}) BODY[] {{{}}}\r\n",
-                        msg_ref.uid.get(),
+                let mut extras = String::new();
+                if wants_size {
+                    extras.push_str(&format!(" RFC822.SIZE {}", raw.len()));
+                }
+                if wants_bodystructure {
+                    let lines = raw.iter().filter(|&&b| b == b'\n').count();
+                    extras.push_str(&format!(
+                        " BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" {} {lines})",
                         raw.len()
+                    ));
+                }
+
+                if wants_body || wants_header {
+                    let (label, full_slice) = if wants_header && !wants_body {
+                        ("BODY[HEADER]", extract_header_bytes(raw))
+                    } else {
+                        ("BODY[]", raw)
+                    };
+                    let (payload, section_label) = match partial_range {
+                        Some((start, count)) => {
+                            let s = start.min(full_slice.len());
+                            let e = s.saturating_add(count).min(full_slice.len());
+                            (&full_slice[s..e], format!("{label}<{start}>"))
+                        }
+                        None => (full_slice, label.to_string()),
+                    };
+                    let header = format!(
+                        "* {seq} FETCH (UID {} FLAGS ({flags_str}){extras} {section_label} {{{}}}\r\n",
+                        msg_ref.uid.get(),
+                        payload.len()
                     );
                     stream.write_all(header.as_bytes()).await?;
-                    stream.write_all(raw).await?;
+                    stream.write_all(payload).await?;
                     stream.write_all(b")\r\n").await?;
                     stream.flush().await?;
                 } else {
                     write_line(
                         stream,
                         &format!(
-                            "* {seq} FETCH (UID {} FLAGS ({flags_str}) RFC822.SIZE {})",
+                            "* {seq} FETCH (UID {} FLAGS ({flags_str}){extras})",
                             msg_ref.uid.get(),
-                            raw.len()
                         ),
                     )
                     .await?;
@@ -461,30 +515,112 @@ impl ImapSession {
         };
 
         let refs = self.mailbox_repo.list_references(user, folder).await?;
+        let trimmed = criteria.trim();
+        let upper = trimmed.to_ascii_uppercase();
         let mut hits = Vec::new();
-        for (idx, r) in refs.iter().enumerate() {
-            let matched = match criteria {
-                "" | "ALL" => true,
-                "UNSEEN" => !r.flags.contains(&Flag::Seen),
-                "SEEN" => r.flags.contains(&Flag::Seen),
-                "FLAGGED" => r.flags.contains(&Flag::Flagged),
-                "DELETED" => r.flags.contains(&Flag::Deleted),
-                _ => {
-                    write_line(
-                        stream,
-                        &format!("{tag} NO Unsupported SEARCH criteria: {criteria}"),
-                    )
-                    .await?;
-                    return Ok(());
+
+        if let Some((field, needle)) = parse_text_search_criteria(trimmed) {
+            if let Some(index) = &self.search_index {
+                let found = index
+                    .search(&SearchQuery {
+                        user: user.clone(),
+                        folder: Some(folder.clone()),
+                        field,
+                        text: needle.clone(),
+                        limit: refs.len().max(100),
+                    })
+                    .await
+                    .map_err(|err| ImapError::Io(std::io::Error::other(err.to_string())))?;
+                let matched_ids: std::collections::HashSet<_> =
+                    found.into_iter().map(|h| h.mail_id).collect();
+                for (idx, r) in refs.iter().enumerate() {
+                    if matched_ids.contains(&r.mail_id) {
+                        let id = if uid_mode {
+                            r.uid.get()
+                        } else {
+                            u32::try_from(idx + 1).unwrap_or(u32::MAX)
+                        };
+                        hits.push(id.to_string());
+                    }
                 }
-            };
-            if matched {
-                let id = if uid_mode {
-                    r.uid.get()
-                } else {
-                    u32::try_from(idx + 1).unwrap_or(u32::MAX)
+            } else {
+                let needle_lower = needle.to_ascii_lowercase();
+                for (idx, r) in refs.iter().enumerate() {
+                    let mail = self.mail_repo.load(&r.mail_id).await?;
+                    let doc = extract_search_document(user, folder, r.uid.get(), &mail);
+                    let matched = match field {
+                        SearchField::From => doc.from.to_ascii_lowercase().contains(&needle_lower),
+                        SearchField::To => doc.to.to_ascii_lowercase().contains(&needle_lower),
+                        SearchField::Subject => {
+                            doc.subject.to_ascii_lowercase().contains(&needle_lower)
+                        }
+                        SearchField::Body => doc.body.to_ascii_lowercase().contains(&needle_lower),
+                        SearchField::AllText => {
+                            doc.from.to_ascii_lowercase().contains(&needle_lower)
+                                || doc.to.to_ascii_lowercase().contains(&needle_lower)
+                                || doc.subject.to_ascii_lowercase().contains(&needle_lower)
+                                || doc.body.to_ascii_lowercase().contains(&needle_lower)
+                        }
+                    };
+                    if matched {
+                        let id = if uid_mode {
+                            r.uid.get()
+                        } else {
+                            u32::try_from(idx + 1).unwrap_or(u32::MAX)
+                        };
+                        hits.push(id.to_string());
+                    }
+                }
+            }
+        } else if let Some(pred) = parse_date_size_search_criteria(trimmed) {
+            for (idx, r) in refs.iter().enumerate() {
+                let matched = match pred {
+                    DateSizePred::Since(d) => r.received_at.date() >= d,
+                    DateSizePred::Before(d) => r.received_at.date() < d,
+                    DateSizePred::On(d) => r.received_at.date() == d,
+                    DateSizePred::Larger(n) => {
+                        self.mail_repo.load(&r.mail_id).await?.message.size_bytes() > n
+                    }
+                    DateSizePred::Smaller(n) => {
+                        self.mail_repo.load(&r.mail_id).await?.message.size_bytes() < n
+                    }
                 };
-                hits.push(id.to_string());
+                if matched {
+                    let id = if uid_mode {
+                        r.uid.get()
+                    } else {
+                        u32::try_from(idx + 1).unwrap_or(u32::MAX)
+                    };
+                    hits.push(id.to_string());
+                }
+            }
+        } else {
+            for (idx, r) in refs.iter().enumerate() {
+                let matched = match upper.as_str() {
+                    "" | "ALL" => true,
+                    "UNSEEN" => !r.flags.contains(&Flag::Seen),
+                    "SEEN" => r.flags.contains(&Flag::Seen),
+                    "FLAGGED" => r.flags.contains(&Flag::Flagged),
+                    "DELETED" => r.flags.contains(&Flag::Deleted),
+                    "ANSWERED" => r.flags.contains(&Flag::Answered),
+                    "DRAFT" => r.flags.contains(&Flag::Draft),
+                    _ => {
+                        write_line(
+                            stream,
+                            &format!("{tag} NO Unsupported SEARCH criteria: {criteria}"),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                };
+                if matched {
+                    let id = if uid_mode {
+                        r.uid.get()
+                    } else {
+                        u32::try_from(idx + 1).unwrap_or(u32::MAX)
+                    };
+                    hits.push(id.to_string());
+                }
             }
         }
 
@@ -546,6 +682,13 @@ impl ImapSession {
         };
 
         let mut rx = self.event_bus.subscribe();
+        let initial_refs = self.mailbox_repo.list_references(user, folder).await?;
+        let mut last_watermark = (
+            initial_refs.len(),
+            initial_refs.last().map_or(0u32, |r| r.uid.get()),
+        );
+        let mut poll_interval = tokio::time::interval(self.idle_poll_interval);
+        poll_interval.tick().await;
         write_line(stream, "+ idling").await?;
 
         loop {
@@ -562,15 +705,17 @@ impl ImapSession {
                         Ok(domain_ev) => {
                             if let MailEventPayload::MailStored { user: target_user, folder: target_folder, .. } = domain_ev.payload {
                                 if target_user.eq_ignore_ascii_case(user) && &target_folder == folder {
-                                    let count = self.mailbox_repo.list_references(user, folder).await?.len();
-                                    write_line(stream, &format!("* {count} EXISTS")).await?;
+                                    let refs = self.mailbox_repo.list_references(user, folder).await?;
+                                    last_watermark = (refs.len(), refs.last().map_or(0u32, |r| r.uid.get()));
+                                    write_line(stream, &format!("* {} EXISTS", refs.len())).await?;
                                 }
                             }
                         }
                         Err(meghaduta_events::EventError::Lagged { .. }) => {
                             // Resync count after lag.
-                            let count = self.mailbox_repo.list_references(user, folder).await?.len();
-                            write_line(stream, &format!("* {count} EXISTS")).await?;
+                            let refs = self.mailbox_repo.list_references(user, folder).await?;
+                            last_watermark = (refs.len(), refs.last().map_or(0u32, |r| r.uid.get()));
+                            write_line(stream, &format!("* {} EXISTS", refs.len())).await?;
                         }
                         Err(meghaduta_events::EventError::Closed) => {
                             // Exit IDLE cleanly instead of busy-looping when the bus drops.
@@ -578,6 +723,15 @@ impl ImapSession {
                             return Ok(());
                         }
                         Err(meghaduta_events::EventError::HandlerFailed(_)) => {}
+                    }
+                }
+                _ = poll_interval.tick() => {
+                    // Cross-process IDLE wakeup: detect new deliveries committed by a separate worker process.
+                    let refs = self.mailbox_repo.list_references(user, folder).await?;
+                    let wm = (refs.len(), refs.last().map_or(0u32, |r| r.uid.get()));
+                    if wm != last_watermark {
+                        last_watermark = wm;
+                        write_line(stream, &format!("* {} EXISTS", refs.len())).await?;
                     }
                 }
                 read_res = stream.read_buf(read_buf) => {
@@ -640,4 +794,95 @@ async fn write_line<S: AsyncWrite + Unpin>(stream: &mut S, line: &str) -> Result
     }
     stream.flush().await?;
     Ok(())
+}
+
+fn parse_text_search_criteria(raw: &str) -> Option<(SearchField, String)> {
+    let (keyword, rest) = raw.split_once(' ')?;
+    let field = match keyword.to_ascii_uppercase().as_str() {
+        "FROM" => SearchField::From,
+        "TO" => SearchField::To,
+        "SUBJECT" => SearchField::Subject,
+        "BODY" => SearchField::Body,
+        "TEXT" => SearchField::AllText,
+        _ => return None,
+    };
+    let val = rest.trim();
+    let unquoted = if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
+        &val[1..val.len() - 1]
+    } else {
+        val
+    };
+    if unquoted.is_empty() {
+        return None;
+    }
+    Some((field, unquoted.to_string()))
+}
+
+fn parse_partial_range(items: &str) -> Option<(usize, usize)> {
+    let start_idx = items.find('<')?;
+    let rest = &items[start_idx + 1..];
+    let end_idx = rest.find('>')?;
+    let inner = &rest[..end_idx];
+    let (off_s, cnt_s) = inner.split_once('.')?;
+    let offset = off_s.parse::<usize>().ok()?;
+    let count = cnt_s.parse::<usize>().ok()?;
+    Some((offset, count))
+}
+
+fn extract_header_bytes(raw: &[u8]) -> &[u8] {
+    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        &raw[..pos + 4]
+    } else if let Some(pos) = raw.windows(2).position(|w| w == b"\n\n") {
+        &raw[..pos + 2]
+    } else {
+        raw
+    }
+}
+
+enum DateSizePred {
+    Since(time::Date),
+    Before(time::Date),
+    On(time::Date),
+    Larger(usize),
+    Smaller(usize),
+}
+
+fn parse_date_size_search_criteria(raw: &str) -> Option<DateSizePred> {
+    let (keyword, rest) = raw.split_once(' ')?;
+    let arg = rest.trim().trim_matches('"');
+    match keyword.to_ascii_uppercase().as_str() {
+        "SINCE" => parse_imap_date(arg).map(DateSizePred::Since),
+        "BEFORE" => parse_imap_date(arg).map(DateSizePred::Before),
+        "ON" => parse_imap_date(arg).map(DateSizePred::On),
+        "LARGER" => arg.parse::<usize>().ok().map(DateSizePred::Larger),
+        "SMALLER" => arg.parse::<usize>().ok().map(DateSizePred::Smaller),
+        _ => None,
+    }
+}
+
+/// Parses an RFC 9051 `date-text` token (`DD-Mon-YYYY`, e.g., `26-Dec-2026`).
+fn parse_imap_date(raw: &str) -> Option<time::Date> {
+    let mut parts = raw.split('-');
+    let day = parts.next()?.parse::<u8>().ok()?;
+    let mon_str = parts.next()?;
+    let year = parts.next()?.parse::<i32>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let month = match mon_str.to_ascii_lowercase().as_str() {
+        "jan" => time::Month::January,
+        "feb" => time::Month::February,
+        "mar" => time::Month::March,
+        "apr" => time::Month::April,
+        "may" => time::Month::May,
+        "jun" => time::Month::June,
+        "jul" => time::Month::July,
+        "aug" => time::Month::August,
+        "sep" => time::Month::September,
+        "oct" => time::Month::October,
+        "nov" => time::Month::November,
+        "dec" => time::Month::December,
+        _ => return None,
+    };
+    time::Date::from_calendar_date(year, month, day).ok()
 }

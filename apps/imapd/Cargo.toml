@@ -23,4 +23,6 @@ meghaduta-networking = { workspace = true }
 meghaduta-security = { workspace = true }
 meghaduta-domain = { workspace = true }
 meghaduta-imap = { workspace = true }
+meghaduta-search = { workspace = true }
 meghaduta-storage-maildir = { workspace = true }
+meghaduta-storage-sqlite = { workspace = true }

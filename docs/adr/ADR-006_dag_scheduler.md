@@ -15,7 +15,7 @@ Two approaches were evaluated:
 - **Option A - Fixed sequential pipeline:** Processors execute in a statically defined order, one at a time. Order is determined at composition time.
 - **Option B - Declarative DAG-based scheduling:** Each Processor declares its input dependencies and output products. The Scheduler computes the execution graph at startup and executes independent Processors concurrently.
 
-For the comprehensive specification of the execution graph, the Functional Output Pattern, and concurrency invariants, see [System Architecture §15 (Mail Flow Pipeline)](../03_architecture.md#15-mail-flow-pipeline).
+For the comprehensive specification of the execution graph, the Functional Output Pattern, and concurrency invariants, see [System Architecture §15 (Mail Flow Pipeline)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md).
 
 ---
 
@@ -71,7 +71,7 @@ Linear linked chain where each service calls the next. Rejected because a linear
 
 ### Cross-References
 
-- [System Architecture §11 (Component Overview)](../03_architecture.md#11-component-overview)
-- [System Architecture §15 (Mail Flow Pipeline)](../03_architecture.md#15-mail-flow-pipeline)
-- [System Architecture §24 (Architectural Decision Records)](../03_architecture.md#24-architectural-decision-records)
-- [Crate Architecture §4 (meghaduta-scheduler)](../04_crates.md#4-meghaduta-scheduler)
+- [System Architecture §11 (Component Overview)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §15 (Mail Flow Pipeline)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §24 (Architectural Decision Records)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [Crate Architecture §4 (meghaduta-scheduler)](../handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)

@@ -12,7 +12,7 @@ Durable `ProcessingJob` lifecycle, atomic claim/lease semantics with stale-lease
 
 **Primary exports / interface:** `QueueService`, `QueueStorage`, `ProcessingJob`, `JobId`, `JobStatus`, `QueueError`
 
-See `src/` for full rustdoc documentation and the companion guide: [docs/deep_dives/05_posix_durability_and_storage.md](../../docs/deep_dives/05_posix_durability_and_storage.md).
+See `src/` for full rustdoc documentation and the companion guide: [Ch 09 - POSIX Durability & Maildir++](../../docs/handbook/part4_storage/ch09_posix_durability_and_maildir.md).
 
 ---
 
@@ -41,5 +41,5 @@ cargo test -p meghaduta-queue
 ## RFC & Architecture References
 
 - **RFCs:** N/A
-- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Full Crate Architecture:** [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

@@ -39,12 +39,18 @@ listen = "0.0.0.0:993"
 listen = "0.0.0.0:995"
 
 [storage]
-# v0.1.x supports the local POSIX filesystem backend ("maildir").
+# Supported backends: "maildir" (default) or "sqlite" (v0.2.0 WAL metadata/queue/delivery).
 backend = "maildir"
-# Stores immutable mail payloads, envelope JSON, metadata sidecars, and per-user folders/.uidlist.
+# Stores immutable raw RFC 5322 mail payloads (always Maildir++).
 maildir_root = "/var/mail/meghaduta"
-# Stores durable ProcessingJob JSON under queue/ and Delivery JSON under delivery/.
+# Stores queue/delivery spool files (maildir backend) or default SQLite/search paths.
 spool_dir = "/var/spool/meghaduta"
+# Optional SQLite WAL database path (used when backend = "sqlite"; defaults to <spool_dir>/meghaduta.db).
+# sqlite_path = "/var/spool/meghaduta/meghaduta.db"
+# Enable the rebuildable Tantivy full-text search index projection (v0.2.0).
+search_enabled = false
+# Optional Tantivy index directory (defaults to <spool_dir>/search_index).
+# search_index_path = "/var/spool/meghaduta/search_index"
 
 [tls]
 # PEM-encoded certificate chain (fullchain) and PKCS#8 / PKCS#1 / SEC1 private key.

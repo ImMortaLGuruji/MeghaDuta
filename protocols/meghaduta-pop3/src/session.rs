@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::BytesMut;
-use meghaduta_domain::{Flag, FolderId, MailRepository, MailboxRepository, MessageReference};
+use meghaduta_domain::{
+    Flag, FolderId, MailRepository, MailboxLockRepository, MailboxRepository, MessageReference,
+};
 use meghaduta_networking::TlsConfig;
 use meghaduta_security::{AuthVerifier, CryptoPolicy, SecurityError};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -51,6 +53,10 @@ pub struct Pop3Session {
     pending_user: Option<String>,
     authenticated_user: Option<String>,
     lock_guard: Option<Pop3LockGuard>,
+    distributed_lock: Option<Arc<dyn MailboxLockRepository>>,
+    distributed_lock_owner: String,
+    distributed_lock_ttl: Duration,
+    distributed_lock_held: Option<String>,
     snapshot: Vec<SnapshotItem>,
     deleted: BTreeSet<usize>,
     mail_repo: Arc<dyn MailRepository>,
@@ -76,6 +82,10 @@ impl Pop3Session {
             pending_user: None,
             authenticated_user: None,
             lock_guard: None,
+            distributed_lock: None,
+            distributed_lock_owner: uuid::Uuid::now_v7().to_string(),
+            distributed_lock_ttl: Duration::from_secs(300),
+            distributed_lock_held: None,
             snapshot: Vec::new(),
             deleted: BTreeSet::new(),
             mail_repo,
@@ -83,6 +93,13 @@ impl Pop3Session {
             auth_verifier,
             lock_manager,
         }
+    }
+
+    /// Attaches an optional cross-process [`MailboxLockRepository`] (e.g., SQLite WAL leases).
+    #[must_use]
+    pub fn with_distributed_lock(mut self, lock: Arc<dyn MailboxLockRepository>) -> Self {
+        self.distributed_lock = Some(lock);
+        self
     }
 
     /// Drives the POP3 session over `stream` until `QUIT` or EOF.
@@ -112,6 +129,7 @@ impl Pop3Session {
             )
             .await?
             else {
+                self.release_distributed_lock().await;
                 return Ok(());
             };
 
@@ -162,9 +180,15 @@ impl Pop3Session {
                         write_line(stream, "-ERR [AUTH] Invalid credentials").await?;
                         continue;
                     }
-                    let guard = match self.lock_manager.try_lock(&user) {
-                        Ok(g) => g,
-                        Err(Pop3Error::MailboxLocked { .. }) => {
+                    if let Some(ref dist_lock) = self.distributed_lock {
+                        let acquired = dist_lock
+                            .try_acquire(
+                                &user,
+                                &self.distributed_lock_owner,
+                                self.distributed_lock_ttl,
+                            )
+                            .await?;
+                        if !acquired {
                             write_line(
                                 stream,
                                 "-ERR [IN-USE] Mailbox locked by another POP3 session",
@@ -172,10 +196,29 @@ impl Pop3Session {
                             .await?;
                             continue;
                         }
-                        Err(err) => return Err(err),
+                        self.distributed_lock_held = Some(user.clone());
+                    }
+                    let guard = match self.lock_manager.try_lock(&user) {
+                        Ok(g) => g,
+                        Err(Pop3Error::MailboxLocked { .. }) => {
+                            self.release_distributed_lock().await;
+                            write_line(
+                                stream,
+                                "-ERR [IN-USE] Mailbox locked by another POP3 session",
+                            )
+                            .await?;
+                            continue;
+                        }
+                        Err(err) => {
+                            self.release_distributed_lock().await;
+                            return Err(err);
+                        }
                     };
 
-                    self.load_snapshot(&user).await?;
+                    if let Err(err) = self.load_snapshot(&user).await {
+                        self.release_distributed_lock().await;
+                        return Err(err);
+                    }
                     self.lock_guard = Some(guard);
                     self.authenticated_user = Some(user);
                     write_line(
@@ -295,6 +338,7 @@ impl Pop3Session {
                 Pop3Command::Quit => {
                     self.commit_deletions().await?;
                     self.lock_guard.take();
+                    self.release_distributed_lock().await;
                     write_line(
                         stream,
                         &format!("+OK {} POP3 server signing off", self.config.hostname),
@@ -361,6 +405,14 @@ impl Pop3Session {
         }
         let _ = self.mailbox_repo.expunge(user, &inbox).await?;
         Ok(())
+    }
+
+    async fn release_distributed_lock(&mut self) {
+        if let (Some(ref dist_lock), Some(user)) =
+            (&self.distributed_lock, self.distributed_lock_held.take())
+        {
+            let _ = dist_lock.release(&user, &self.distributed_lock_owner).await;
+        }
     }
 }
 

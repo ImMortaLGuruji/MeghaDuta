@@ -43,6 +43,6 @@ MeghaDūta processes serialization and deserialization across multiple system bo
 
 ### Cross-References
 
-- [System Architecture §14 (Inter-Service Communication)](../03_architecture.md#14-inter-service-communication)
-- [System Architecture §20 (Logging & Observability)](../03_architecture.md#20-logging--observability)
-- [System Architecture §24 (Architectural Decision Records)](../03_architecture.md#24-architectural-decision-records)
+- [System Architecture §14 (Inter-Service Communication)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §20 (Logging & Observability)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §24 (Architectural Decision Records)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)

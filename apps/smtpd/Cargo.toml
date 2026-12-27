@@ -23,6 +23,7 @@ meghaduta-domain = { workspace = true }
 meghaduta-queue = { workspace = true }
 meghaduta-smtp = { workspace = true }
 meghaduta-storage-maildir = { workspace = true }
+meghaduta-storage-sqlite = { workspace = true }
 meghaduta-dns-hickory = { workspace = true }
 
 [dev-dependencies]
@@ -33,3 +34,4 @@ meghaduta-events = { workspace = true }
 meghaduta-imap = { workspace = true }
 meghaduta-mime = { workspace = true }
 meghaduta-pop3 = { workspace = true }
+meghaduta-search = { workspace = true }

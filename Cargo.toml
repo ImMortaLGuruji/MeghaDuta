@@ -40,7 +40,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -83,6 +83,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 secrecy = { version = "0.10", default-features = false, features = ["serde"] }
 zeroize = { version = "1", default-features = false, features = ["derive", "alloc"] }
 argon2 = { version = "0.5", default-features = false, features = ["std"] }
+ring = "0.17"
 
 # Identifiers, time & CLI
 uuid = { version = "1", default-features = false, features = ["v4", "v7", "serde", "std"] }
@@ -91,6 +92,10 @@ clap = { version = "4", default-features = false, features = ["derive", "std", "
 
 # DNS
 hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio", "dnssec-ring"] }
+
+# Database & full-text search (v0.2.0)
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+tantivy = "0.27"
 
 # Internal workspace crates - Layer 4: Platform Kernel
 meghaduta-lifecycle = { path = "kernel/meghaduta-lifecycle" }
@@ -109,7 +114,7 @@ meghaduta-mailbox = { path = "mail/meghaduta-mailbox" }
 meghaduta-queue = { path = "mail/meghaduta-queue" }
 meghaduta-delivery = { path = "mail/meghaduta-delivery" }
 # meghaduta-storage = { path = "mail/meghaduta-storage" } # Optional multi-repo coordinator
-# meghaduta-search = { path = "mail/meghaduta-search" } # Planned Phase 2 (v0.2.0)
+meghaduta-search = { path = "mail/meghaduta-search" }
 
 # Internal workspace crates - Layer 2: Protocol Daemons
 meghaduta-smtp = { path = "protocols/meghaduta-smtp" }
@@ -118,6 +123,6 @@ meghaduta-pop3 = { path = "protocols/meghaduta-pop3" }
 
 # Internal workspace crates - Layer 5: Infrastructure Adapters
 meghaduta-storage-maildir = { path = "infrastructure/meghaduta-storage-maildir" }
-# meghaduta-storage-sqlite = { path = "infrastructure/meghaduta-storage-sqlite" } # Planned Phase 2 (v0.2.0)
+meghaduta-storage-sqlite = { path = "infrastructure/meghaduta-storage-sqlite" }
 # meghaduta-storage-postgres = { path = "infrastructure/meghaduta-storage-postgres" } # Planned Phase 3 (v0.3.0+)
 meghaduta-dns-hickory = { path = "infrastructure/meghaduta-dns-hickory" }

@@ -13,8 +13,10 @@ use meghaduta_domain::{MailEventPayload, MailRepository, MailboxRepository};
 use meghaduta_events::EventBus;
 use meghaduta_imap::{ImapConfig, ImapServer};
 use meghaduta_networking::{ConnectionLimiter, NetworkListener, TlsConfig};
+use meghaduta_search::{SearchIndex, TantivySearchIndex};
 use meghaduta_security::{AuthVerifier, CryptoPolicy, FileAuthVerifier, SecurityError};
 use meghaduta_storage_maildir::{MaildirMailRepository, MaildirMailboxRepository};
+use meghaduta_storage_sqlite::{SqliteDatabase, SqliteMailboxRepository};
 use meghaduta_telemetry::{init_telemetry, TelemetryConfig};
 use secrecy::SecretString;
 
@@ -100,9 +102,17 @@ async fn main() -> anyhow::Result<()> {
         cfg.storage.maildir_root.clone(),
         cfg.server.hostname.clone(),
     ));
-    let mailbox_repo: Arc<dyn MailboxRepository> = Arc::new(MaildirMailboxRepository::new(
-        cfg.storage.maildir_root.clone(),
-    ));
+    let mailbox_repo: Arc<dyn MailboxRepository> = if cfg.storage.backend == "sqlite" {
+        let db_path = cfg.storage.effective_sqlite_path();
+        let db = SqliteDatabase::open(&db_path)
+            .with_context(|| format!("failed to open SQLite database at {}", db_path.display()))?;
+        tracing::info!(sqlite_path = %db_path.display(), "imapd using SQLite WAL mailbox storage");
+        Arc::new(SqliteMailboxRepository::new(db))
+    } else {
+        Arc::new(MaildirMailboxRepository::new(
+            cfg.storage.maildir_root.clone(),
+        ))
+    };
     let event_bus: EventBus<MailEventPayload> = EventBus::new();
 
     let imap_cfg = ImapConfig {
@@ -112,7 +122,16 @@ async fn main() -> anyhow::Result<()> {
         crypto_policy: policy,
     };
 
-    let server = ImapServer::new(imap_cfg, mail_repo, mailbox_repo, auth_verifier, event_bus);
+    let mut server = ImapServer::new(imap_cfg, mail_repo, mailbox_repo, auth_verifier, event_bus);
+    if cfg.storage.search_enabled {
+        let idx_path = cfg.storage.effective_search_index_path();
+        let idx: Arc<dyn SearchIndex> =
+            Arc::new(TantivySearchIndex::open(&idx_path).with_context(|| {
+                format!("failed to open search index at {}", idx_path.display())
+            })?);
+        tracing::info!(search_index = %idx_path.display(), "imapd Tantivy search enabled");
+        server = server.with_search_index(idx);
+    }
     let limiter = ConnectionLimiter::new(
         cfg.server.max_connections,
         cfg.server.max_connections_per_ip,

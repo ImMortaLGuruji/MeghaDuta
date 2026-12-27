@@ -1,13 +1,18 @@
 //! Operator administrative CLI utility (`meghaduta-cli`).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use meghaduta_config::load_config;
-use meghaduta_domain::{FolderId, MailboxRepository};
+use meghaduta_domain::{FolderId, MailRepository, MailboxRepository};
+use meghaduta_search::{
+    rebuild_user_folder, SearchField, SearchIndex, SearchQuery, TantivySearchIndex,
+};
 use meghaduta_security::{FileAuthVerifier, PasswordManager};
-use meghaduta_storage_maildir::MaildirMailboxRepository;
+use meghaduta_storage_maildir::{MaildirMailRepository, MaildirMailboxRepository};
+use meghaduta_storage_sqlite::{SqliteDatabase, SqliteMailboxRepository};
 use secrecy::SecretString;
 
 /// Administrative CLI for MeghaDūta.
@@ -56,12 +61,51 @@ enum Commands {
         /// Maildir root directory.
         #[arg(long)]
         maildir_root: PathBuf,
+        /// Optional SQLite WAL database path (queries SQLite instead of Maildir `.uidlist`).
+        #[arg(long)]
+        sqlite_path: Option<PathBuf>,
         /// Username.
         #[arg(long)]
         user: String,
         /// Folder name (e.g., INBOX).
         #[arg(long, default_value = "INBOX")]
         folder: String,
+    },
+    /// Rebuild the derived Tantivy search index for a user folder from canonical storage.
+    SearchRebuild {
+        /// Maildir root directory (canonical `Mail` payloads).
+        #[arg(long)]
+        maildir_root: PathBuf,
+        /// Optional SQLite WAL database path (if using SQLite mailbox metadata).
+        #[arg(long)]
+        sqlite_path: Option<PathBuf>,
+        /// Tantivy search index directory path.
+        #[arg(long)]
+        index_path: PathBuf,
+        /// Username.
+        #[arg(long)]
+        user: String,
+        /// Folder name (e.g., INBOX).
+        #[arg(long, default_value = "INBOX")]
+        folder: String,
+    },
+    /// Query the derived Tantivy full-text search index.
+    SearchQuery {
+        /// Tantivy search index directory path.
+        #[arg(long)]
+        index_path: PathBuf,
+        /// Username.
+        #[arg(long)]
+        user: String,
+        /// Optional folder filter.
+        #[arg(long)]
+        folder: Option<String>,
+        /// Free-text search query.
+        #[arg(long)]
+        query: String,
+        /// Maximum hits returned.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
     },
 }
 
@@ -101,10 +145,11 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::MailboxList {
             maildir_root,
+            sqlite_path,
             user,
             folder,
         } => {
-            let repo = MaildirMailboxRepository::new(maildir_root);
+            let repo = open_mailbox_repo(maildir_root, sqlite_path)?;
             let folder_id = FolderId::parse(&folder).context("invalid folder name")?;
             let refs = repo
                 .list_references(&user, &folder_id)
@@ -112,8 +157,84 @@ async fn main() -> anyhow::Result<()> {
                 .context("failed to list mailbox references")?;
             println!("{} message(s) in {}/{}", refs.len(), user, folder_id);
         }
+        Commands::SearchRebuild {
+            maildir_root,
+            sqlite_path,
+            index_path,
+            user,
+            folder,
+        } => {
+            let mail_repo: Arc<dyn MailRepository> = Arc::new(MaildirMailRepository::new(
+                maildir_root.clone(),
+                "localhost".to_string(),
+            ));
+            let mailbox_repo = open_mailbox_repo(maildir_root, sqlite_path)?;
+            let index = TantivySearchIndex::open(&index_path).with_context(|| {
+                format!("failed to open search index at {}", index_path.display())
+            })?;
+            let folder_id = FolderId::parse(&folder).context("invalid folder name")?;
+            let count = rebuild_user_folder(
+                &index,
+                mail_repo.as_ref(),
+                mailbox_repo.as_ref(),
+                &user,
+                &folder_id,
+            )
+            .await
+            .context("failed to rebuild search index")?;
+            println!(
+                "Indexed {count} message(s) for {user}/{folder_id} into {}",
+                index_path.display()
+            );
+        }
+        Commands::SearchQuery {
+            index_path,
+            user,
+            folder,
+            query,
+            limit,
+        } => {
+            let index = TantivySearchIndex::open(&index_path).with_context(|| {
+                format!("failed to open search index at {}", index_path.display())
+            })?;
+            let folder_id = folder
+                .as_deref()
+                .map(FolderId::parse)
+                .transpose()
+                .context("invalid folder name")?;
+            let hits = index
+                .search(&SearchQuery {
+                    user,
+                    folder: folder_id,
+                    field: SearchField::AllText,
+                    text: query,
+                    limit,
+                })
+                .await
+                .context("search query failed")?;
+            for hit in &hits {
+                println!(
+                    "uid={} mail_id={} score={:.3}",
+                    hit.uid, hit.mail_id, hit.score
+                );
+            }
+            println!("{} hit(s)", hits.len());
+        }
     }
     Ok(())
+}
+
+fn open_mailbox_repo(
+    maildir_root: PathBuf,
+    sqlite_path: Option<PathBuf>,
+) -> anyhow::Result<Arc<dyn MailboxRepository>> {
+    if let Some(db_path) = sqlite_path {
+        let db = SqliteDatabase::open(&db_path)
+            .with_context(|| format!("failed to open SQLite database at {}", db_path.display()))?;
+        Ok(Arc::new(SqliteMailboxRepository::new(db)))
+    } else {
+        Ok(Arc::new(MaildirMailboxRepository::new(maildir_root)))
+    }
 }
 
 fn read_password(arg: Option<String>, from_stdin: bool) -> anyhow::Result<SecretString> {

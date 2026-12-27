@@ -54,7 +54,7 @@ Conversely, relying on an in-memory event bus to drive the primary mail delivery
 
 ### Cross-References
 
-- [System Architecture §14 (Inter-Service Communication)](../03_architecture.md#14-inter-service-communication)
-- [System Architecture §20 (Logging & Observability)](../03_architecture.md#20-logging--observability)
-- [Crate Architecture §3 (meghaduta-events)](../04_crates.md#3-meghaduta-events)
+- [System Architecture §14 (Inter-Service Communication)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §20 (Logging & Observability)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [Crate Architecture §3 (meghaduta-events)](../handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - [GLOSSARY.md (Normative Definitions for Domain Event, Causation ID, Correlation ID)](../../GLOSSARY.md)

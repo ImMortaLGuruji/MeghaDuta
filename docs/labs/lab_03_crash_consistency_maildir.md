@@ -1,44 +1,51 @@
-# Lab 3 - Crash Consistency & Maildir Inspection
+# Lab 3 - Crash Consistency & Maildir++ Inspection
 
-**Goal:** Verify MeghaDūta's POSIX atomic persistence sequence and observe what happens across `tmp/`, `new/`, `cur/`, `.uidlist`, and `$SPOOL_DIR/queue/`.
+> **Previous:** [Lab 2 - SPF, DKIM & DMARC Audit](lab_02_spf_dkim_dmarc_audit.md) | **Next:** [Lab 4 - MIME Bombs & SSRF Defense](lab_04_mime_bomb_and_ssrf.md)  
+> **Companion Reading:** [Chapter 9 - POSIX Durability & Maildir++](../handbook/part4_storage/ch09_posix_durability_and_maildir.md)
+
+**Time:** 15 minutes | **Goal:** Observe Maildir++ atomic layout, flag-suffix renames, `.uidlist` monotonicity, and SHA-256 blob deduplication directly on disk.
 
 ---
 
-## Step 1: Deliver a Message and Snapshot Directory Layout
-
-After sending one message (Lab 1), run:
+## Exercise 1: Run the Storage Test Suite
 
 ```sh
-ls -la local-run/maildir/mail/tmp local-run/maildir/mail/new local-run/maildir/mail/envelopes
-cat local-run/maildir/users/alice/.uidlist
-cat local-run/spool/queue/*.json
+cargo test -p meghaduta-storage-maildir
 ```
 
-Notice:
+Open `infrastructure/meghaduta-storage-maildir/src/lib.rs` and trace `maildir_end_to_end_store_flags_and_expunge`:
 
-- `mail/tmp/` is **empty** after commit.
-- `mail/new/<mail_id>.eml` holds raw immutable RFC 5322 bytes.
-- `mail/envelopes/<mail_id>.json` holds the transport envelope separately.
-- `users/alice/new/<mail_id>` is a lightweight marker pointing to the canonical `MailId`.
+1. `mail_repo.store(&mail)` writes to `mail/<id>.eml` via `tmp -> sync_all -> rename -> sync_dir`.
+2. `mailbox_repo.append_reference(...)` allocates UID `1` in `.uidlist` and writes `users/alice/new/<mail_id>`.
+3. Adding `\Seen` and `\Deleted` renames/syncs the marker into `users/alice/cur/<mail_id>:2,ST`.
+4. `expunge` removes `\Deleted` entries from `.uidlist` and `cur/`, while keeping `.uidlist`'s `next_uid` strictly monotonic (`>= 2`).
 
-## Step 2: Simulate an Uncommitted Partial Write in `tmp/`
+---
 
-```sh
-printf 'HALF WRITTEN GARBAGE' > local-run/maildir/mail/tmp/crashed.tmp
-./target/debug/meghaduta-cli mailbox-list --maildir-root ./local-run/maildir --user alice
-```
+## Exercise 2: Verify SHA-256 Content-Addressed Deduplication
 
-Confirm IMAP/POP3/CLI **never see** `crashed.tmp`.
+Trace `filesystem_blob_store_deduplicates_identical_payloads`:
 
-## Step 3: Observe Flag Transitions (`new/` → `cur/`)
+- Both `put_blob(b"identical pdf attachment bytes")` calls return the exact same 64-hex SHA-256 digest.
+- Only **one** file is stored at `blobs/<first-2-hex>/<sha256>.bin`.
+- Requesting `get_blob("../bad")` fails immediately with `DomainError::UnsafeIdentifier`.
 
-Log into IMAP (see [`quickstart.md`](../00_start_here/quickstart.md)), run `STORE 1 +FLAGS (\Seen \Flagged)`, and re-list `users/alice/new/` and `users/alice/cur/`:
+---
 
-- The marker moved from `new/<mail_id>` to `cur/<mail_id>:2,FS`.
-- **`mail/new/<mail_id>.eml` was never modified** (check `mtime` / `sha256sum`!).
+## Exercise 3: Orphan `tmp/` Thought Experiment
 
-## Reflection Questions
+Suppose `worker` suffers `kill -9`:
 
-1. Why is `dir_fd.sync_all()` needed _after_ `fs::rename()` on ext4/XFS?
-2. What happens if `worker` crashes 2 seconds after claiming a `ProcessingJob`?
-3. Why does running two `imapd` processes against the same `.uidlist` require moving from `tokio::sync::Mutex` to SQLite WAL (v0.2.0)?
+- **During step 2 (`write_all` to `tmp/`):** Partial file sits in `tmp/`. Neither `new/` nor `cur/` references it. Safe to reap files older than 24 hours.
+- **After `rename` to `new/` and `fsync(new/)`:** Message is durably visible; `250 OK` custody guarantee holds.
+
+---
+
+## Check Your Understanding (with Answers)
+
+1. **Why must `tmp/` and `new/` reside on the same filesystem?**
+   - _Answer:_ POSIX `rename(2)` is only atomic within a single mount point; cross-device renames fail with `EXDEV`.
+2. **Why does calling `file.sync_all()` alone leave a durability gap?**
+   - _Answer:_ `fsync` on the file guarantees its data/inode reach disk, but the parent directory's _entry_ mapping filename -> inode also requires `fsync(dir)` so it survives power loss.
+3. **Why did running two OS processes against `.uidlist` motivate `v0.2.0`'s SQLite WAL backend?**
+   - _Answer:_ `MaildirMailboxRepository` guards `.uidlist` with an in-process `tokio::sync::Mutex`, which cannot coordinate separate OS processes. SQLite WAL uses `BEGIN IMMEDIATE` transactions across processes.

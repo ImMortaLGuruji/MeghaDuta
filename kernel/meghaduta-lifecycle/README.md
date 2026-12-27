@@ -12,7 +12,7 @@ Supervised 10-state lifecycle FSM (`ServiceState`), `ManagedService` trait, and 
 
 **Primary exports / interface:** `ManagedService`, `LifecycleSupervisor`, `ServiceState`, `DrainTimeout`, `LifecycleError`
 
-See `src/` for full rustdoc documentation and the companion guide: [docs/04_crates.md](../../docs/04_crates.md).
+See `src/` for full rustdoc documentation and the companion guide: [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md).
 
 ---
 
@@ -42,5 +42,5 @@ cargo test -p meghaduta-lifecycle
 ## RFC & Architecture References
 
 - **RFCs:** N/A (runtime primitive)
-- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Full Crate Architecture:** [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

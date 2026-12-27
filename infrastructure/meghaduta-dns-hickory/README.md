@@ -12,7 +12,7 @@ Async `DnsResolver` adapter backed by `hickory-resolver` with bounded 5s timeout
 
 **Primary exports / interface:** `HickoryDnsResolver`, `SpfLookupBudget`, `DnsError`, `DEFAULT_DNS_TIMEOUT`, `MAX_SPF_DNS_LOOKUPS`, `MAX_SPF_VOID_LOOKUPS`
 
-See `src/` for full rustdoc documentation and the companion guide: [docs/deep_dives/06_tokio_tls_dns_and_crypto.md](../../docs/deep_dives/06_tokio_tls_dns_and_crypto.md).
+See `src/` for full rustdoc documentation and the companion guide: [Ch 07 - TLS, Crypto & Secrets](../../docs/handbook/part3_security/ch07_transport_crypto_and_secrets.md).
 
 ---
 
@@ -41,5 +41,5 @@ cargo test -p meghaduta-dns-hickory
 ## RFC & Architecture References
 
 - **RFCs:** RFC 1035, RFC 5321 §5.1, RFC 7208 §4.6.4
-- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Full Crate Architecture:** [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)

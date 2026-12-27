@@ -44,6 +44,6 @@ The Configuration Subsystem requires a human-readable, schema-validatable file f
 
 ### Cross-References
 
-- [System Architecture §19 (Configuration System)](../03_architecture.md#19-configuration-system)
-- [System Architecture §24 (Architectural Decision Records)](../03_architecture.md#24-architectural-decision-records)
-- [Crate Architecture §2 (meghaduta-config)](../04_crates.md#2-meghaduta-config)
+- [System Architecture §19 (Configuration System)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §24 (Architectural Decision Records)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [Crate Architecture §2 (meghaduta-config)](../handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)

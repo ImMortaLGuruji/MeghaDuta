@@ -55,7 +55,7 @@ A programming language must be chosen that provides the performance and low-leve
 
 ### Cross-References
 
-- [System Architecture §2 (Architectural Philosophy)](../03_architecture.md#2-architectural-philosophy)
-- [System Architecture §3 (Design Principles)](../03_architecture.md#3-design-principles)
-- [System Architecture §24 (Architectural Decision Records)](../03_architecture.md#24-architectural-decision-records)
-- [Implementation Guide §1 (Engineering Standards & Idiomatic Rust)](../05_implementation.md#chapter-1--engineering-standards--idiomatic-rust)
+- [System Architecture §2 (Architectural Philosophy)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §3 (Design Principles)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [System Architecture §24 (Architectural Decision Records)](../handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
+- [Implementation Guide §1 (Engineering Standards & Idiomatic Rust)](../handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md)

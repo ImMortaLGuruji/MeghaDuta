@@ -12,7 +12,7 @@ Structured `tracing-subscriber` initialization (JSON or compact console) and `Sp
 
 **Primary exports / interface:** `TelemetryConfig`, `SpanContext`, `init_telemetry`, `TelemetryError`
 
-See `src/` for full rustdoc documentation and the companion guide: [docs/03_architecture.md](../../docs/03_architecture.md).
+See `src/` for full rustdoc documentation and the companion guide: [Ch 12 - System Architecture](../../docs/handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md).
 
 ---
 
@@ -41,5 +41,5 @@ cargo test -p meghaduta-telemetry
 ## RFC & Architecture References
 
 - **RFCs:** W3C Trace Context
-- **Full Crate Architecture:** [`docs/04_crates.md`](../../docs/04_crates.md)
+- **Full Crate Architecture:** [Ch 13 - Workspace Crates](../../docs/handbook/part5_architecture/ch13_workspace_crates_and_async_runtime.md)
 - **Handbook Index:** [`docs/INDEX.md`](../../docs/INDEX.md)
