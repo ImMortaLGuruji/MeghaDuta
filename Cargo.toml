@@ -40,7 +40,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -96,6 +96,13 @@ hickory-resolver = { version = "0.26.4", default-features = false, features = ["
 # Database & full-text search (v0.2.0)
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 tantivy = "0.27"
+
+# Outbound trust, PSL, reporting & SMTPUTF8 (v0.3.0)
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+idna = "1"
+psl = "2"
+webpki-roots = "1"
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
 
 # Internal workspace crates - Layer 4: Platform Kernel
 meghaduta-lifecycle = { path = "kernel/meghaduta-lifecycle" }

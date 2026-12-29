@@ -7,8 +7,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::{BufMut, BytesMut};
 use meghaduta_domain::{
-    Envelope, ForwardPath, Hostname, Mail, MailId, MailProcessor, MailRepository, Message,
-    ProcessingContext, ProcessorOutcome, ReversePath,
+    prepend_auth_results, AuthenticationResults, Envelope, ForwardPath, Hostname, Mail, MailId,
+    MailProcessor, MailRepository, Message, ProcessingContext, ProcessorOutcome, ProcessorOutput,
+    ReversePath,
 };
 use meghaduta_networking::TlsConfig;
 use meghaduta_security::{AuthVerifier, CryptoPolicy, SecurityError};
@@ -109,6 +110,7 @@ pub struct SmtpSession {
     phase: SessionPhase,
     ehlo_domain: Option<Hostname>,
     reverse_path: Option<ReversePath>,
+    smtp_utf8: bool,
     forward_paths: Vec<ForwardPath>,
     consecutive_errors: u32,
     mail_repo: Arc<dyn MailRepository>,
@@ -137,6 +139,7 @@ impl SmtpSession {
             phase: SessionPhase::NeedHelo,
             ehlo_domain: None,
             reverse_path: None,
+            smtp_utf8: false,
             forward_paths: Vec::new(),
             consecutive_errors: 0,
             mail_repo,
@@ -212,7 +215,7 @@ impl SmtpSession {
                 continue;
             };
 
-            let cmd = match SmtpCommand::parse(&line) {
+            let cmd = match SmtpCommand::parse_with_utf8(&line, self.smtp_utf8) {
                 Ok(cmd) => {
                     self.consecutive_errors = 0;
                     cmd
@@ -285,7 +288,10 @@ impl SmtpSession {
                     )
                     .await?;
                 }
-                SmtpCommand::MailFrom(rev) => {
+                SmtpCommand::MailFrom {
+                    reverse_path: rev,
+                    smtp_utf8,
+                } => {
                     if self.phase == SessionPhase::NeedHelo {
                         write_line(stream, "503 5.5.1 Send EHLO/HELO first").await?;
                         continue;
@@ -319,6 +325,15 @@ impl SmtpSession {
                         .await?;
                         continue;
                     }
+                    if let ReversePath::Address(ref sender) = rev {
+                        if sender.is_mixed_script_homograph() {
+                            tracing::warn!(
+                                sender = %sender,
+                                peer_ip = %self.peer_ip,
+                                "SMTPUTF8 sender local-part mixes Latin with Cyrillic/Greek (homograph risk)"
+                            );
+                        }
+                    }
                     // Reject declared SIZE parameter exceeding max_message_bytes (RFC 1870).
                     if let Some(declared_size) = parse_declared_size(&line) {
                         if declared_size > self.config.max_message_bytes {
@@ -328,6 +343,7 @@ impl SmtpSession {
                         }
                     }
                     self.reverse_path = Some(rev);
+                    self.smtp_utf8 = smtp_utf8;
                     self.forward_paths.clear();
                     self.phase = SessionPhase::InMail;
                     write_line(stream, "250 2.1.0 Originator OK").await?;
@@ -582,9 +598,18 @@ impl SmtpSession {
 
         // Phase 1a: In-band synchronous policy processors (e.g. SPF/DKIM/DMARC).
         let mut quarantine_reason: Option<String> = None;
+        let mut auth_results = Hostname::parse(&self.config.hostname)
+            .ok()
+            .map(AuthenticationResults::new);
+        let mailfrom_domain = match &mail.envelope.reverse_path {
+            ReversePath::Address(a) => Some(a.domain().to_string()),
+            ReversePath::Null => Some(mail.envelope.ehlo_domain.as_str().to_string()),
+        };
         for proc_item in &self.inband_processors {
             match proc_item.execute(Arc::clone(&mail), &ctx).await {
-                Ok((ProcessorOutcome::Continue | ProcessorOutcome::Skip { .. }, _)) => {}
+                Ok((ProcessorOutcome::Continue | ProcessorOutcome::Skip { .. }, output)) => {
+                    record_auth_output(&mut auth_results, &output, &mailfrom_domain);
+                }
                 Ok((
                     ProcessorOutcome::Reject {
                         smtp_code,
@@ -598,11 +623,13 @@ impl SmtpSession {
                 Ok((ProcessorOutcome::Retry { reason, .. }, _)) => {
                     return format!("451 4.7.1 Temporary policy deferral: {reason}");
                 }
-                Ok((ProcessorOutcome::Quarantine { reason }, _)) => {
+                Ok((ProcessorOutcome::Quarantine { reason }, output)) => {
+                    record_auth_output(&mut auth_results, &output, &mailfrom_domain);
                     tracing::warn!(mail_id = %mail.id, reason = %reason, "in-band policy quarantine");
                     quarantine_reason = Some(reason);
                 }
-                Ok((ProcessorOutcome::Stop { .. }, _)) => {
+                Ok((ProcessorOutcome::Stop { .. }, output)) => {
+                    record_auth_output(&mut auth_results, &output, &mailfrom_domain);
                     break;
                 }
                 Err(err) => {
@@ -612,8 +639,25 @@ impl SmtpSession {
             }
         }
 
+        // At the Port 25 MX boundary, strip forged Authentication-Results headers
+        // claiming our own authserv-id and prepend our authoritative header (RFC 8601).
+        let final_mail = if self.config.mode == SmtpListenerMode::Relay {
+            if let Some(ar) = auth_results {
+                let stamped = prepend_auth_results(mail.message.as_slice(), &ar);
+                Arc::new(Mail {
+                    id: mail.id,
+                    envelope: mail.envelope.clone(),
+                    message: Message::from_bytes(bytes::Bytes::from(stamped)),
+                })
+            } else {
+                Arc::clone(&mail)
+            }
+        } else {
+            Arc::clone(&mail)
+        };
+
         // Phase 1b: Durable MailRepository persistence before 250 OK.
-        if let Err(err) = self.mail_repo.store(&mail).await {
+        if let Err(err) = self.mail_repo.store(&final_mail).await {
             tracing::error!(mail_id = %mail.id, error = %err, "failed to store inbound mail");
             return "451 4.3.0 Temporary storage failure".to_string();
         }
@@ -653,6 +697,7 @@ impl SmtpSession {
 
     fn reset_transaction(&mut self) {
         self.reverse_path = None;
+        self.smtp_utf8 = false;
         self.forward_paths.clear();
     }
 
@@ -715,6 +760,35 @@ async fn write_line<S: AsyncWrite + Unpin>(stream: &mut S, line: &str) -> Result
     }
     stream.flush().await?;
     Ok(())
+}
+
+fn record_auth_output(
+    auth_results: &mut Option<AuthenticationResults>,
+    output: &ProcessorOutput,
+    mailfrom_domain: &Option<String>,
+) {
+    let Some(ar) = auth_results.as_mut() else {
+        return;
+    };
+    match output {
+        ProcessorOutput::Spf(v) => ar.spf = Some((*v, mailfrom_domain.clone())),
+        ProcessorOutput::Dkim(v) => ar.dkim = Some((*v, None)),
+        ProcessorOutput::Dmarc(v) => ar.dmarc = Some((*v, None)),
+        ProcessorOutput::Arc(status) => ar.arc = Some(*status),
+        ProcessorOutput::AuthSummary {
+            spf,
+            spf_domain,
+            dkim,
+            dkim_domain,
+            dmarc,
+            dmarc_domain,
+        } => {
+            ar.spf = Some((*spf, spf_domain.clone()));
+            ar.dkim = Some((*dkim, dkim_domain.clone()));
+            ar.dmarc = Some((*dmarc, dmarc_domain.clone()));
+        }
+        _ => {}
+    }
 }
 
 fn sender_authorized(

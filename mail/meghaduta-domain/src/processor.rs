@@ -58,6 +58,23 @@ pub enum ProcessorOutput {
     Dkim(AuthVerdict),
     /// DMARC evaluation verdict.
     Dmarc(AuthVerdict),
+    /// ARC chain validation verdict (`none`, `pass`, or `fail`).
+    Arc(crate::arc::ArcChainValidation),
+    /// Combined per-method SPF, DKIM, and DMARC verdicts for RFC 8601 `Authentication-Results`.
+    AuthSummary {
+        /// SPF evaluation verdict.
+        spf: AuthVerdict,
+        /// SPF `smtp.mailfrom` domain.
+        spf_domain: Option<String>,
+        /// DKIM verification verdict.
+        dkim: AuthVerdict,
+        /// DKIM `header.d` signing domain.
+        dkim_domain: Option<String>,
+        /// DMARC evaluation verdict.
+        dmarc: AuthVerdict,
+        /// DMARC `header.from` domain.
+        dmarc_domain: Option<String>,
+    },
     /// Spam score assigned by a filter.
     SpamScore(f32),
 }

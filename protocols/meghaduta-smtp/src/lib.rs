@@ -182,8 +182,177 @@ mod tests {
             .ok_or_else(|| DomainError::NotFound("stored mail".to_string()))?;
         assert_eq!(
             mail.message.as_slice(),
-            b"Subject: Test\r\n\r\n.leading dot\r\n"
+            b"Authentication-Results: mx1.meghaduta.test; none\r\nSubject: Test\r\n\r\n.leading dot\r\n"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn smtp_strips_forged_auth_results_and_accepts_smtputf8() -> Result<(), SmtpError> {
+        let repo = Arc::new(InMemoryMailRepo::default());
+        let mut session = SmtpSession::new(
+            test_config(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            false,
+            repo.clone(),
+            None,
+            vec![],
+            Arc::new(NoopIngressNotifier),
+        );
+
+        let (mut client, mut server) = tokio::io::duplex(8192);
+        let server_task = tokio::spawn(async move { session.run(&mut server).await });
+
+        let (c_read, mut c_write) = tokio::io::split(&mut client);
+        let mut lines = BufReader::new(c_read).lines();
+        let _ = lines.next_line().await?;
+
+        c_write.write_all(b"EHLO peer.example\r\n").await?;
+        loop {
+            let l = lines.next_line().await?.unwrap_or_default();
+            if l.starts_with("250 ") {
+                break;
+            }
+        }
+        c_write
+            .write_all("MAIL FROM:<josé@bücher.example> SMTPUTF8\r\n".as_bytes())
+            .await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("250 "));
+        c_write
+            .write_all("RCPT TO:<müller@example.org>\r\n".as_bytes())
+            .await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("250 "));
+        c_write.write_all(b"DATA\r\n").await?;
+        let _ = lines.next_line().await?;
+        c_write
+            .write_all(
+                b"Authentication-Results: mx1.meghaduta.test; dkim=pass\r\n\
+From: alice@example.com\r\n\r\nUtf8 body\r\n.\r\n",
+            )
+            .await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("250 2.0.0 OK"));
+        c_write.write_all(b"QUIT\r\n").await?;
+        let _ = server_task.await;
+
+        let stored = repo.stored.lock().await;
+        let mail = stored
+            .values()
+            .next()
+            .ok_or_else(|| DomainError::NotFound("stored mail".to_string()))?;
+        let raw = String::from_utf8_lossy(mail.message.as_slice());
+        assert!(raw.starts_with("Authentication-Results: mx1.meghaduta.test; none\r\n"));
+        assert!(!raw.contains("dkim=pass"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn smtp_stamps_full_auth_summary_and_arc_into_auth_results() -> Result<(), SmtpError> {
+        use meghaduta_domain::{ArcChainValidation, AuthVerdict};
+
+        struct SummaryProc;
+        #[async_trait]
+        impl MailProcessor for SummaryProc {
+            fn id(&self) -> &'static str {
+                "summary-test"
+            }
+            async fn execute(
+                &self,
+                _mail: Arc<Mail>,
+                _ctx: &ProcessingContext,
+            ) -> Result<(ProcessorOutcome, ProcessorOutput), DomainError> {
+                Ok((
+                    ProcessorOutcome::Continue,
+                    ProcessorOutput::AuthSummary {
+                        spf: AuthVerdict::Pass,
+                        spf_domain: Some("sender.example".to_string()),
+                        dkim: AuthVerdict::Pass,
+                        dkim_domain: Some("sender.example".to_string()),
+                        dmarc: AuthVerdict::Pass,
+                        dmarc_domain: Some("sender.example".to_string()),
+                    },
+                ))
+            }
+        }
+
+        struct ArcProc;
+        #[async_trait]
+        impl MailProcessor for ArcProc {
+            fn id(&self) -> &'static str {
+                "arc-test"
+            }
+            async fn execute(
+                &self,
+                _mail: Arc<Mail>,
+                _ctx: &ProcessingContext,
+            ) -> Result<(ProcessorOutcome, ProcessorOutput), DomainError> {
+                Ok((
+                    ProcessorOutcome::Continue,
+                    ProcessorOutput::Arc(ArcChainValidation::Pass),
+                ))
+            }
+        }
+
+        let repo = Arc::new(InMemoryMailRepo::default());
+        let mut session = SmtpSession::new(
+            test_config(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            false,
+            repo.clone(),
+            None,
+            vec![Arc::new(SummaryProc), Arc::new(ArcProc)],
+            Arc::new(NoopIngressNotifier),
+        );
+
+        let (mut client, mut server) = tokio::io::duplex(8192);
+        let server_task = tokio::spawn(async move { session.run(&mut server).await });
+        let (c_read, mut c_write) = tokio::io::split(&mut client);
+        let mut lines = BufReader::new(c_read).lines();
+        let _ = lines.next_line().await?;
+        c_write.write_all(b"HELO peer.example\r\n").await?;
+        let _ = lines.next_line().await?;
+        c_write
+            .write_all(b"MAIL FROM:<alice@sender.example>\r\n")
+            .await?;
+        let _ = lines.next_line().await?;
+        c_write.write_all(b"RCPT TO:<bob@example.org>\r\n").await?;
+        let _ = lines.next_line().await?;
+        c_write.write_all(b"DATA\r\n").await?;
+        let _ = lines.next_line().await?;
+        c_write
+            .write_all(
+                b"Authentication-Results: mx1.meghaduta.test; dmarc=pass\r\n\
+From: alice@sender.example\r\n\r\nHello\r\n.\r\n",
+            )
+            .await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("250 "));
+        c_write.write_all(b"QUIT\r\n").await?;
+        let _ = server_task.await;
+
+        let stored = repo.stored.lock().await;
+        let mail = stored
+            .values()
+            .next()
+            .ok_or_else(|| DomainError::NotFound("stored mail".to_string()))?;
+        let raw = String::from_utf8_lossy(mail.message.as_slice());
+        assert!(raw.starts_with(
+            "Authentication-Results: mx1.meghaduta.test; spf=pass smtp.mailfrom=sender.example; dkim=pass header.d=sender.example; dmarc=pass header.from=sender.example; arc=pass\r\n"
+        ));
         Ok(())
     }
 

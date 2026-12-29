@@ -18,8 +18,13 @@ pub enum SmtpCommand {
         /// Optional base64 initial-response argument.
         initial_response: Option<String>,
     },
-    /// `MAIL FROM:<reverse-path>`
-    MailFrom(ReversePath),
+    /// `MAIL FROM:<reverse-path> [SMTPUTF8]`
+    MailFrom {
+        /// Parsed reverse-path address (or null `<>`).
+        reverse_path: ReversePath,
+        /// Whether the client negotiated `SMTPUTF8` (RFC 6531 / RFC 6532) for this transaction.
+        smtp_utf8: bool,
+    },
     /// `RCPT TO:<forward-path>`
     RcptTo(ForwardPath),
     /// `DATA`
@@ -52,6 +57,15 @@ impl SmtpCommand {
     ///
     /// Returns [`ParseCommandError`] if the command verb is unknown or arguments are malformed.
     pub fn parse(line: &str) -> Result<Self, ParseCommandError> {
+        Self::parse_with_utf8(line, false)
+    }
+
+    /// Parses a single SMTP command line with optional `SMTPUTF8` transaction state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseCommandError`] if the command verb is unknown or arguments are malformed.
+    pub fn parse_with_utf8(line: &str, smtp_utf8: bool) -> Result<Self, ParseCommandError> {
         let trimmed = line.trim_end_matches([' ', '\t']);
         if trimmed.is_empty() {
             return Err(ParseCommandError::UnknownCommand);
@@ -98,7 +112,7 @@ impl SmtpCommand {
                 })
             }
             "MAIL" => parse_mail_from(arg_raw),
-            "RCPT" => parse_rcpt_to(arg_raw),
+            "RCPT" => parse_rcpt_to(arg_raw, smtp_utf8),
             "DATA" => {
                 if !arg_raw.is_empty() {
                     return Err(ParseCommandError::SyntaxError("DATA takes no parameters"));
@@ -122,19 +136,31 @@ fn parse_mail_from(arg: &str) -> Result<SmtpCommand, ParseCommandError> {
         return Err(ParseCommandError::SyntaxError("expected MAIL FROM:<addr>"));
     }
     let after_colon = arg[5..].trim();
-    let path_token = after_colon.split_whitespace().next().unwrap_or("");
+    let mut tokens = after_colon.split_whitespace();
+    let path_token = tokens.next().unwrap_or("");
+    let smtp_utf8 = tokens.any(|t| t.eq_ignore_ascii_case("SMTPUTF8"));
     let inner = strip_angle_brackets(path_token)
         .ok_or(ParseCommandError::SyntaxError("MAIL FROM requires <...>"))?;
 
     if inner.is_empty() {
-        return Ok(SmtpCommand::MailFrom(ReversePath::Null));
+        return Ok(SmtpCommand::MailFrom {
+            reverse_path: ReversePath::Null,
+            smtp_utf8,
+        });
     }
-    let addr = EmailAddress::parse(inner)
-        .map_err(|_| ParseCommandError::SyntaxError("invalid MAIL FROM address"))?;
-    Ok(SmtpCommand::MailFrom(ReversePath::Address(addr)))
+    let addr = if smtp_utf8 {
+        EmailAddress::parse_smtputf8(inner)
+    } else {
+        EmailAddress::parse(inner)
+    }
+    .map_err(|_| ParseCommandError::SyntaxError("invalid MAIL FROM address"))?;
+    Ok(SmtpCommand::MailFrom {
+        reverse_path: ReversePath::Address(addr),
+        smtp_utf8,
+    })
 }
 
-fn parse_rcpt_to(arg: &str) -> Result<SmtpCommand, ParseCommandError> {
+fn parse_rcpt_to(arg: &str, smtp_utf8: bool) -> Result<SmtpCommand, ParseCommandError> {
     let upper = arg.to_ascii_uppercase();
     if !upper.starts_with("TO:") {
         return Err(ParseCommandError::SyntaxError("expected RCPT TO:<addr>"));
@@ -144,8 +170,12 @@ fn parse_rcpt_to(arg: &str) -> Result<SmtpCommand, ParseCommandError> {
     let inner = strip_angle_brackets(path_token)
         .ok_or(ParseCommandError::SyntaxError("RCPT TO requires <...>"))?;
 
-    let addr = EmailAddress::parse(inner)
-        .map_err(|_| ParseCommandError::SyntaxError("invalid RCPT TO address"))?;
+    let addr = if smtp_utf8 {
+        EmailAddress::parse_smtputf8(inner)
+    } else {
+        EmailAddress::parse(inner)
+    }
+    .map_err(|_| ParseCommandError::SyntaxError("invalid RCPT TO address"))?;
     Ok(SmtpCommand::RcptTo(ForwardPath::new(addr)))
 }
 

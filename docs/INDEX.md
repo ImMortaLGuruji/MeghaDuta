@@ -1,6 +1,6 @@
 # The MeghaDūta Handbook - Master Table of Contents
 
-A single, sequential, self-contained **6-Part, 15-Chapter** systems engineering textbook covering Internet email protocols, cryptography, OS durability, SQLite WAL, Tantivy full-text search, and MeghaDūta's 27-crate Rust implementation (`v0.2.0`).
+A single, sequential, self-contained **6-Part, 16-Chapter** systems engineering textbook covering Internet email protocols, cryptography, OS durability, SQLite WAL, Tantivy full-text search, outbound trust, and MeghaDūta's 27-crate Rust implementation (`v0.3.0`).
 
 Every chapter begins with **Previous / Next** links and ends with a narrative bridge into the next chapter so you can read cover-to-cover without juggling external tabs or jumping between duplicate docs.
 
@@ -59,6 +59,7 @@ Every chapter begins with **Previous / Next** links and ends with a narrative br
 | Chapter                                                                                                                  | What You Learn                                                                                                                            |
 | :----------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
 | **[Ch 15 - Wire Traces, Testing, CI & Roadmap](handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md)** | Byte-accurate SMTP/IMAP/POP3 transcripts, 4-tier testing pyramid, 5 CI quality gates, `v0.2.0` exit checklist, `v0.3.0`/`v1.0.0` roadmap. |
+| **[Ch 16 - Outbound Trust, DKIM Signing, PSL & ARC](handbook/part6_verification/ch16_outbound_trust_dkim_signing_and_arc.md)** | Outbound `STARTTLS`, dual RSA/Ed25519 DKIM signing, real PSL, `Authentication-Results`, ARC, DMARC reports, `SMTPUTF8`, batched Tantivy. |
 
 ---
 
@@ -72,6 +73,7 @@ Every chapter begins with **Previous / Next** links and ends with a narrative br
 | **[Lab 4 - MIME Bombs & SSRF](labs/lab_04_mime_bomb_and_ssrf.md)**                      | Ch 04, Ch 05      | Parser-bomb ceilings and IPv4-mapped IPv6 SSRF defenses.                            |
 | **[Lab 5 - Build a Custom Processor](labs/lab_05_build_custom_processor.md)**           | Ch 13, Ch 14      | Implement and register a `SchedulableTask` in `worker`.                             |
 | **[Lab 6 - SQLite WAL & Search Rebuild](labs/lab_06_sqlite_wal_and_search_rebuild.md)** | Ch 10, Ch 11      | Run hybrid SQLite+Tantivy, inspect WAL tables, wipe & rebuild the search index.     |
+| **[Lab 7 - DKIM Key Rotation & ARC](labs/lab_07_dkim_key_rotation_and_arc.md)**         | Ch 16             | Generate dual RSA/Ed25519 PKCS#8 keys, configure rotation, verify ARC & auth tests. |
 
 ---
 
@@ -106,6 +108,7 @@ Every chapter begins with **Previous / Next** links and ends with a narrative br
 | **[015](adr/ADR-015_fail_closed_auth_and_open_relay.md)** | Fail-Closed Domain Auth & Open-Relay Prevention       | Accepted (v0.1.0)                  |
 | **[016](adr/ADR-016_rfc3464_dsn_and_cross_process.md)**   | RFC 3464 DSNs & Cross-Process Notification Boundaries | Accepted (v0.1.0)                  |
 | **[017](adr/ADR-017_sqlite_wal_and_tantivy_search.md)**   | Hybrid SQLite WAL Storage & Tantivy Search Projection | Accepted (v0.2.0)                  |
+| **[018](adr/ADR-018_outbound_trust_psl_arc_and_batched_search.md)** | Outbound Trust, PSL, ARC, Auth-Results & Batched Search | Accepted (v0.3.0) |
 
 ---
 

@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.3.0] - 2026-12-29
+
+### Added
+
+- **Opportunistic & Strict Outbound `STARTTLS` (`mail/meghaduta-delivery`):**
+  - Extended `OutboundRelayEngine` with RFC 3207 `EHLO` capability parsing, `STARTTLS` upgrade via `rustls`/`tokio-rustls` + embedded `webpki-roots`, post-TLS `EHLO` reset, `OutboundTlsPolicy` (`enabled`, `require_tls`), anti-downgrade handling after `220 Ready`, and `TlsSessionInfo` (`protocol_version`, `cipher_suite`, `server_name`) telemetry on `RelayOutcome::Delivered`.
+  - Added duplex TLS upgrade and `require_tls` rejection tests (with dev-only `rcgen`).
+- **Dual RSA-SHA256 / Ed25519 DKIM Signing (`mail/meghaduta-domain`, `mail/meghaduta-delivery`, `apps/worker`):**
+  - Added `DkimSigner` (`DkimAlgorithm::RsaSha256` / `Ed25519Sha256`) using `ring` with zeroized `secrecy::SecretBox<Vec<u8>>` PKCS#8 key storage, redacted `Debug`, `relaxed/relaxed` canonicalization shared with `RingDkimVerifier`, DNS TXT formatting, and multi-selector `sign_and_prepend_all()`.
+  - Wired `[[dkim.keys]]` into `DeliveryService` and `worker`.
+- **Real Public Suffix List (PSL) for DMARC (`mail/meghaduta-domain`):**
+  - Replaced the 2-label `organizational_domain()` heuristic with the compiled zero-allocation Mozilla PSL (`psl` crate) covering `.co.uk`, `.com.au`, `.gov.in`, and private suffixes like `github.io`.
+- **Boundary `Authentication-Results` (RFC 8601) (`mail/meghaduta-domain`, `protocols/meghaduta-smtp`):**
+  - Added `AuthenticationResults`, `strip_forged_auth_results()`, and `prepend_auth_results()` neutralizing forged headers claiming our `authserv-id` (including folded lines) on Port 25 relay ingress while preserving other upstream relays.
+- **ARC Validation & Sealing (RFC 8617) (`mail/meghaduta-domain`):**
+  - Added `ArcValidator` (contiguous `1..=N` up to `MAX_ARC_INSTANCE = 50`, `cv=` checks, `ARC-Seal` chain verification, latest `ARC-Message-Signature` verification) and `ArcSealer` using `ring` (RSA-SHA256 & Ed25519).
+- **DMARC Aggregate (`rua`) & Forensic (`ruf`) Reporting (`mail/meghaduta-domain`):**
+  - Added `DmarcReportCollector`, strictly XML-escaped RFC 7489 `<feedback>` XML serialization, pure-Rust `flate2` gzip compression, standard `org!domain!begin!end.xml.gz` naming, and ARF-style forensic report builder.
+- **Full `SMTPUTF8` (RFC 6532) & IDNA (`mail/meghaduta-domain`, `protocols/meghaduta-smtp`, `mail/meghaduta-delivery`):**
+  - Added `EmailAddress::parse_smtputf8()` with UTS #46 punycode normalization (`idna`) and mixed-script homograph detection warnings (`is_mixed_script_homograph()`).
+  - Updated `SmtpCommand::parse_with_utf8()` and `SmtpSession` to track per-transaction `SMTPUTF8`, and forwarded `SMTPUTF8` on outbound relay when needed and advertised.
+- **Batched Tantivy Commits & Config (`mail/meghaduta-search`, `kernel/meghaduta-config`, `apps/worker`):**
+  - Added `CommitPolicy::{Immediate, Batched { max_docs, max_interval }}`, `flush()`, `pending_count()`, and `spawn_flush_task()` in `TantivySearchIndex`, wired to `storage.search_commit_max_docs` and `storage.search_commit_interval_secs` with graceful shutdown flush.
+  - Added `[outbound]`, `[dkim]`, and `[dmarc]` config sections and matching `MEGHADUTA__*` overrides.
+- **Handbook, Lab & ADR:**
+  - Added [Chapter 16 - Outbound Trust, DKIM Signing, PSL & ARC](docs/handbook/part6_verification/ch16_outbound_trust_dkim_signing_and_arc.md), [Lab 7 - Dual RSA/Ed25519 DKIM Key Generation, Rotation & ARC](docs/labs/lab_07_dkim_key_rotation_and_arc.md), and [ADR-018](docs/adr/ADR-018_outbound_trust_psl_arc_and_batched_search.md).
+
+---
+
 ## [0.2.0] - 2026-12-27
 
 ### Added

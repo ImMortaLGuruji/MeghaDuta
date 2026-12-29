@@ -7,9 +7,13 @@
 //! - **Inward-depending repository ports** ([`MailRepository`], [`MailboxRepository`],
 //!   [`MetadataRepository`], [`DeliveryRepository`], [`DnsResolver`]).
 
+pub mod arc;
 pub mod auth_processors;
+pub mod auth_results;
 pub mod delivery;
 pub mod dkim_crypto;
+pub mod dkim_signer;
+pub mod dmarc_report;
 pub mod error;
 pub mod events;
 pub mod ids;
@@ -20,9 +24,16 @@ pub mod ports;
 pub mod processor;
 pub mod value_objects;
 
-pub use auth_processors::{DkimProcessor, DmarcProcessor, SpfProcessor};
+pub use arc::{ArcChainValidation, ArcSealer, ArcValidationResult, ArcValidator};
+pub use auth_processors::{organizational_domain, DkimProcessor, DmarcProcessor, SpfProcessor};
+pub use auth_results::{prepend_auth_results, strip_forged_auth_results, AuthenticationResults};
 pub use delivery::{Delivery, DeliveryStatus, RetryPolicy};
 pub use dkim_crypto::RingDkimVerifier;
+pub use dkim_signer::{sign_and_prepend_all, DkimAlgorithm, DkimSigner};
+pub use dmarc_report::{
+    build_forensic_report, DmarcAggregateRecord, DmarcAggregateReport, DmarcDisposition,
+    DmarcObservation, DmarcReportCollector, DmarcReportRateLimiter,
+};
 pub use error::DomainError;
 pub use events::{DomainEvent, MailEventPayload};
 pub use ids::{DeliveryId, FolderId, MailId, Uid, UidValidity};
@@ -55,6 +66,16 @@ mod tests {
         assert!(EmailAddress::parse("a..b@example.com").is_err());
         assert!(EmailAddress::parse("bad\n@example.com").is_err());
         assert!(EmailAddress::parse(&format!("{}@example.com", "a".repeat(65))).is_err());
+
+        // RFC 6532 SMTPUTF8 + IDNA punycode normalization
+        let utf8 = EmailAddress::parse_smtputf8("josé@bücher.example")?;
+        assert_eq!(utf8.local_part(), "josé");
+        assert_eq!(utf8.domain(), "xn--bcher-kva.example");
+        assert!(!utf8.is_mixed_script_homograph());
+
+        // Mixed-script homograph heuristic (Latin 'a' + Cyrillic 'а' U+0430)
+        let spoof = EmailAddress::parse_smtputf8("a\u{0430}dmin@example.com")?;
+        assert!(spoof.is_mixed_script_homograph());
         Ok(())
     }
 

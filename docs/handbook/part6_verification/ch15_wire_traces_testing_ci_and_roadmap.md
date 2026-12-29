@@ -1,7 +1,7 @@
 # Chapter 15 - Wire Traces, Testing, CI & Roadmap
 
 > **Part VI: Verification, Operations & Evolution**  
-> **Previous:** [Chapter 14 - Rust Idioms & End-to-End Code Walkthroughs](../part5_architecture/ch14_rust_idioms_and_code_walkthroughs.md) | **Next:** [Hands-On Labs](../../labs/lab_01_raw_smtp_and_framing.md)
+> **Previous:** [Chapter 14 - Rust Idioms & End-to-End Code Walkthroughs](../part5_architecture/ch14_rust_idioms_and_code_walkthroughs.md) | **Next:** [Chapter 16 - Outbound Trust, DKIM Signing, PSL & ARC](ch16_outbound_trust_dkim_signing_and_arc.md)
 
 Theory only matters when bytes behave correctly on the wire and automated gates catch regressions before code ever merges. This final chapter presents **byte-accurate annotated wire traces** for every protocol MeghaDūta speaks, our **4-tier testing pyramid**, the **5 automated CI quality gates**, and the **evolutionary roadmap from `v0.1.0` through `v1.0.0`**.
 
@@ -202,7 +202,7 @@ flowchart LR
 flowchart LR
     P1["v0.1.0 MVP [DONE]\n27 crates, SMTP/IMAP/POP3,\nMaildir++, fail-closed auth,\nRFC 3464 DSNs"]
     P2["v0.2.0 [DONE]\nSQLite WAL v2 + reader pool,\nSHA-256 blob dedup, Tantivy,\nRingDkimVerifier + recursive SPF,\ncross-process IDLE & POP3 locks"]
-    P3["v0.3.0\nOutbound TLS, DKIM Sign,\nPSL, ARC, Auth-Results"]
+    P3["v0.3.0 [DONE]\nOutbound TLS, DKIM Sign,\nPSL, ARC, Auth-Results"]
     P4["v0.4.0\nFull IMAP4rev2, imaptest,\nSieve, LMTP, MUA Matrix"]
     P5["v0.5.0\nACME, DANE, MTA-STS,\nRate Limits, MFA/OIDC,\nseccomp/landlock, SBOM"]
     P6["v0.6.0\nPostgres, S3 + GC,\nDagScheduler, Hot Reload,\nBackup/Restore"]
@@ -228,6 +228,22 @@ flowchart LR
 | Expanded IMAP `SEARCH` (text + date + size) & `FETCH` (`HEADER`, partials, `BODYSTRUCTURE`)           | **Done** |
 | E2E TCP test suite & all 5 CI gates green (70 passed, 0 failed)                                       | **Done** |
 
+### `v0.3.0` Exit Criteria Checklist
+
+| Criterion | Status |
+| :--- | :---: |
+| Outbound opportunistic & per-domain `STARTTLS` + TLS version/cipher/cert SHA-256 telemetry | **Done** |
+| Dual RSA-SHA256 (2048-bit+) & Ed25519 DKIM signing (`SecretBox` + `zeroize`, selector rotation) | **Done** |
+| Embedded Mozilla Public Suffix List (PSL) with 100+ multi-label suffix edge-case tests | **Done** |
+| RFC 8601 `Authentication-Results` boundary stripping & full per-method `spf`/`dkim`/`dmarc`/`arc` verdicts | **Done** |
+| RFC 8617 ARC validation (wired in `smtpd`) & sealing (3-hop, gap, `cv=`, tamper tests) | **Done** |
+| DMARC aggregate (`rua`) XML/gzip/RFC 5322 builders, rate limiter & forensic (`ruf`) builder | **Done** |
+| Full `SMTPUTF8` (RFC 6532), IDNA punycode normalization & mixed-script homograph warnings | **Done** |
+| `BDAT`/`CHUNKING` explicitly disabled & documented (anti-smuggling posture) | **Done** |
+| Batched Tantivy commits (`CommitPolicy::Batched`, timer flush, shutdown flush) | **Done** |
+| Handbook Chapter 16, Lab 7, and ADR-018 | **Done** |
+| Live external deliverability test (Gmail/Outlook/Fastmail/`mail-tester.com` with SPF+DKIM+DMARC+TLS 1.3) | **Manual (requires public domain + DNS + Port 25)** |
+
 ---
 
 ## 15.5 Production-Readiness Roadmap (`v0.3.0` to `v1.0.0`)
@@ -249,4 +265,4 @@ Each release pairs hard engineering & security gates with matching educational t
 
 ## Where We Go Next
 
-Reading builds intuition; running commands and breaking things on localhost builds mastery. Put everything you learned into practice in the **6 Hands-On Labs** starting at **[Lab 1 - Raw SMTP & Framing](../../labs/lab_01_raw_smtp_and_framing.md)**, or keep the single-source tables open in [`docs/reference/`](../../reference/rfc_digest.md).
+Reading builds intuition; running commands and breaking things on localhost builds mastery. Continue to **[Chapter 16 - Outbound Trust, DKIM Signing, PSL & ARC](ch16_outbound_trust_dkim_signing_and_arc.md)** for the `v0.3.0` outbound deliverability and federation-auth stack, then explore the **7 Hands-On Labs** starting at **[Lab 1 - Raw SMTP & Framing](../../labs/lab_01_raw_smtp_and_framing.md)**.

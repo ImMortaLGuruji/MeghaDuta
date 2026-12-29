@@ -519,16 +519,28 @@ impl DmarcProcessor {
         spf_verdict: AuthVerdict,
         dkim_result: (AuthVerdict, Option<String>),
     ) -> Result<(ProcessorOutcome, ProcessorOutput), DomainError> {
+        let spf_domain = match &mail.envelope.reverse_path {
+            ReversePath::Address(a) => a.domain().to_string(),
+            ReversePath::Null => mail.envelope.ehlo_domain.as_str().to_string(),
+        };
+        let (dkim_verdict, dkim_domain) = dkim_result;
+        let summary =
+            |dmarc: AuthVerdict, dmarc_domain: Option<String>| ProcessorOutput::AuthSummary {
+                spf: spf_verdict,
+                spf_domain: Some(spf_domain.clone()),
+                dkim: dkim_verdict,
+                dkim_domain: dkim_domain.clone(),
+                dmarc,
+                dmarc_domain,
+            };
+
         let Some(from_raw) = extract_header(mail.message.as_slice(), "From") else {
-            return Ok((
-                ProcessorOutcome::Continue,
-                ProcessorOutput::Dmarc(AuthVerdict::None),
-            ));
+            return Ok((ProcessorOutcome::Continue, summary(AuthVerdict::None, None)));
         };
         let Some(from_domain) = extract_domain_from_header(&from_raw) else {
             return Ok((
                 ProcessorOutcome::Continue,
-                ProcessorOutput::Dmarc(AuthVerdict::PermError),
+                summary(AuthVerdict::PermError, None),
             ));
         };
 
@@ -536,13 +548,13 @@ impl DmarcProcessor {
         else {
             return Ok((
                 ProcessorOutcome::Continue,
-                ProcessorOutput::Dmarc(AuthVerdict::PermError),
+                summary(AuthVerdict::PermError, Some(from_domain)),
             ));
         };
         let Ok(txts) = self.dns.lookup_txt(&dmarc_host).await else {
             return Ok((
                 ProcessorOutcome::Continue,
-                ProcessorOutput::Dmarc(AuthVerdict::TempError),
+                summary(AuthVerdict::TempError, Some(from_domain)),
             ));
         };
         let Some(dmarc_rec) = txts
@@ -551,7 +563,7 @@ impl DmarcProcessor {
         else {
             return Ok((
                 ProcessorOutcome::Continue,
-                ProcessorOutput::Dmarc(AuthVerdict::None),
+                summary(AuthVerdict::None, Some(from_domain)),
             ));
         };
 
@@ -560,14 +572,9 @@ impl DmarcProcessor {
         let strict_dkim =
             extract_tag(&dmarc_rec, "adkim").is_some_and(|v| v.eq_ignore_ascii_case("s"));
 
-        let spf_domain = match &mail.envelope.reverse_path {
-            ReversePath::Address(a) => a.domain().to_string(),
-            ReversePath::Null => mail.envelope.ehlo_domain.as_str().to_string(),
-        };
         let spf_aligned = spf_verdict == AuthVerdict::Pass
             && domains_align(&spf_domain, &from_domain, strict_spf);
 
-        let (dkim_verdict, dkim_domain) = dkim_result;
         let dkim_aligned = dkim_verdict == AuthVerdict::Pass
             && dkim_domain
                 .as_deref()
@@ -576,7 +583,7 @@ impl DmarcProcessor {
         if spf_aligned || dkim_aligned {
             return Ok((
                 ProcessorOutcome::Continue,
-                ProcessorOutput::Dmarc(AuthVerdict::Pass),
+                summary(AuthVerdict::Pass, Some(from_domain)),
             ));
         }
 
@@ -590,17 +597,17 @@ impl DmarcProcessor {
                     enhanced_code: "5.7.1",
                     message: format!("DMARC policy reject for {from_domain}"),
                 },
-                ProcessorOutput::Dmarc(AuthVerdict::Fail),
+                summary(AuthVerdict::Fail, Some(from_domain)),
             )),
             "quarantine" => Ok((
                 ProcessorOutcome::Quarantine {
                     reason: format!("DMARC policy quarantine for {from_domain}"),
                 },
-                ProcessorOutput::Dmarc(AuthVerdict::Fail),
+                summary(AuthVerdict::Fail, Some(from_domain)),
             )),
             _ => Ok((
                 ProcessorOutcome::Continue,
-                ProcessorOutput::Dmarc(AuthVerdict::Fail),
+                summary(AuthVerdict::Fail, Some(from_domain)),
             )),
         }
     }
@@ -639,18 +646,18 @@ fn domains_align(auth_domain: &str, from_domain: &str, strict: bool) -> bool {
     organizational_domain(auth_domain).eq_ignore_ascii_case(organizational_domain(from_domain))
 }
 
-/// Simplified organizational-domain extraction (last two DNS labels for relaxed alignment).
-///
-/// Full Public Suffix List (PSL) matching is targeted for a future release.
-fn organizational_domain(domain: &str) -> &str {
+/// Extracts the registrable organizational domain using Mozilla's Public Suffix List
+/// (PSL), accurately handling multi-label suffixes such as `.co.uk`, `.com.au`, `.gov.in`,
+/// and private suffixes such as `github.io`.
+#[must_use]
+pub fn organizational_domain(domain: &str) -> &str {
     let trimmed = domain.trim_end_matches('.');
-    let mut dot_indices = trimmed.rmatch_indices('.');
-    let _last = dot_indices.next();
-    if let Some((idx, _)) = dot_indices.next() {
-        &trimmed[idx + 1..]
-    } else {
-        trimmed
+    if trimmed.is_empty() {
+        return trimmed;
     }
+    psl::domain(trimmed.as_bytes())
+        .and_then(|d| std::str::from_utf8(d.as_bytes()).ok())
+        .unwrap_or(trimmed)
 }
 
 /// Extracts and unfolds (RFC 5322 §2.2.3) the first header matching `name`.
@@ -791,6 +798,156 @@ mod tests {
             }
         ));
         Ok(())
+    }
+
+    #[test]
+    fn psl_organizational_domain_handles_100_plus_multi_label_suffixes() {
+        let cases: &[(&str, &str)] = &[
+            // UK
+            ("mail.bbc.co.uk", "bbc.co.uk"),
+            ("a.b.service.org.uk", "service.org.uk"),
+            ("mx.cam.ac.uk", "cam.ac.uk"),
+            ("portal.hmrc.gov.uk", "hmrc.gov.uk"),
+            ("sub.example.me.uk", "example.me.uk"),
+            ("x.example.ltd.uk", "example.ltd.uk"),
+            ("x.example.plc.uk", "example.plc.uk"),
+            ("x.example.net.uk", "example.net.uk"),
+            ("x.example.nhs.uk", "example.nhs.uk"),
+            // `*.sch.uk` is a wildcard public suffix in Mozilla's PSL!
+            ("x.example.sch.uk", "x.example.sch.uk"),
+            // Australia
+            ("alerts.example.com.au", "example.com.au"),
+            ("x.example.net.au", "example.net.au"),
+            ("x.example.org.au", "example.org.au"),
+            ("x.example.edu.au", "example.edu.au"),
+            ("x.example.gov.au", "example.gov.au"),
+            ("x.example.id.au", "example.id.au"),
+            ("x.example.asn.au", "example.asn.au"),
+            ("x.example.nsw.gov.au", "nsw.gov.au"),
+            ("x.example.vic.gov.au", "example.vic.gov.au"),
+            ("x.example.qld.gov.au", "example.qld.gov.au"),
+            // India
+            ("sub.dept.gov.in", "dept.gov.in"),
+            ("mail.example.co.in", "example.co.in"),
+            ("mail.example.net.in", "example.net.in"),
+            ("mail.example.org.in", "example.org.in"),
+            ("mail.example.ac.in", "example.ac.in"),
+            ("mail.example.edu.in", "example.edu.in"),
+            ("mail.example.res.in", "example.res.in"),
+            ("mail.example.nic.in", "example.nic.in"),
+            ("mail.example.firm.in", "example.firm.in"),
+            ("mail.example.gen.in", "example.gen.in"),
+            // Japan
+            ("mx.example.co.jp", "example.co.jp"),
+            ("mx.example.ne.jp", "example.ne.jp"),
+            ("mx.example.or.jp", "example.or.jp"),
+            ("mx.example.ac.jp", "example.ac.jp"),
+            ("mx.example.go.jp", "example.go.jp"),
+            ("mx.example.ad.jp", "example.ad.jp"),
+            ("mx.example.ed.jp", "example.ed.jp"),
+            ("mx.example.gr.jp", "example.gr.jp"),
+            ("mx.example.lg.jp", "example.lg.jp"),
+            ("mx.example.tokyo.jp", "example.tokyo.jp"),
+            // Brazil
+            ("a.example.com.br", "example.com.br"),
+            ("a.example.net.br", "example.net.br"),
+            ("a.example.org.br", "example.org.br"),
+            ("a.example.gov.br", "example.gov.br"),
+            ("a.example.edu.br", "example.edu.br"),
+            ("a.example.ind.br", "example.ind.br"),
+            ("a.example.inf.br", "example.inf.br"),
+            ("a.example.art.br", "example.art.br"),
+            // New Zealand / South Africa / Singapore / HK
+            ("a.example.co.nz", "example.co.nz"),
+            ("a.example.org.nz", "example.org.nz"),
+            ("a.example.net.nz", "example.net.nz"),
+            ("a.example.govt.nz", "example.govt.nz"),
+            ("a.example.ac.nz", "example.ac.nz"),
+            ("a.example.co.za", "example.co.za"),
+            ("a.example.org.za", "example.org.za"),
+            ("a.example.gov.za", "example.gov.za"),
+            ("a.example.ac.za", "example.ac.za"),
+            ("a.example.com.sg", "example.com.sg"),
+            ("a.example.edu.sg", "example.edu.sg"),
+            ("a.example.gov.sg", "example.gov.sg"),
+            ("a.example.org.sg", "example.org.sg"),
+            ("a.example.com.hk", "example.com.hk"),
+            ("a.example.edu.hk", "example.edu.hk"),
+            ("a.example.gov.hk", "example.gov.hk"),
+            ("a.example.org.hk", "example.org.hk"),
+            // Korea / Taiwan / China / Europe / Americas
+            ("a.example.co.kr", "example.co.kr"),
+            ("a.example.or.kr", "example.or.kr"),
+            ("a.example.go.kr", "example.go.kr"),
+            ("a.example.ac.kr", "example.ac.kr"),
+            ("a.example.com.tw", "example.com.tw"),
+            ("a.example.org.tw", "example.org.tw"),
+            ("a.example.gov.tw", "example.gov.tw"),
+            ("a.example.edu.tw", "example.edu.tw"),
+            ("a.example.com.cn", "example.com.cn"),
+            ("a.example.net.cn", "example.net.cn"),
+            ("a.example.org.cn", "example.org.cn"),
+            ("a.example.gov.cn", "example.gov.cn"),
+            ("a.example.edu.cn", "example.edu.cn"),
+            ("a.example.co.il", "example.co.il"),
+            ("a.example.org.il", "example.org.il"),
+            ("a.example.ac.il", "example.ac.il"),
+            ("a.example.com.tr", "example.com.tr"),
+            ("a.example.org.tr", "example.org.tr"),
+            ("a.example.gov.tr", "example.gov.tr"),
+            ("a.example.com.mx", "example.com.mx"),
+            ("a.example.org.mx", "example.org.mx"),
+            ("a.example.gob.mx", "example.gob.mx"),
+            ("a.example.edu.mx", "example.edu.mx"),
+            ("a.example.com.ar", "example.com.ar"),
+            ("a.example.org.ar", "example.org.ar"),
+            ("a.example.gov.ar", "example.gov.ar"),
+            ("a.example.com.pl", "example.com.pl"),
+            ("a.example.org.pl", "example.org.pl"),
+            ("a.example.gov.pl", "example.gov.pl"),
+            ("a.example.edu.pl", "example.edu.pl"),
+            ("a.example.co.id", "example.co.id"),
+            ("a.example.or.id", "example.or.id"),
+            ("a.example.go.id", "example.go.id"),
+            ("a.example.ac.id", "example.ac.id"),
+            // Trailing dot & standard TLDs
+            ("mx1.example.org.", "example.org"),
+            ("deep.sub.example.com", "example.com"),
+            ("a.example.dev", "example.dev"),
+            ("a.example.io", "example.io"),
+            // Private / shared-hosting public suffixes
+            ("user.github.io", "user.github.io"),
+            ("sub.user.github.io", "user.github.io"),
+            ("team.gitlab.io", "team.gitlab.io"),
+            ("app.pages.dev", "app.pages.dev"),
+            ("site.vercel.app", "site.vercel.app"),
+            ("site.netlify.app", "site.netlify.app"),
+            ("myblog.blogspot.com", "myblog.blogspot.com"),
+            ("notes.wordpress.com", "wordpress.com"),
+            ("demo.herokuapp.com", "demo.herokuapp.com"),
+            ("svc.fly.dev", "svc.fly.dev"),
+            ("app.azurewebsites.net", "app.azurewebsites.net"),
+            ("proj.appspot.com", "proj.appspot.com"),
+            ("d123.cloudfront.net", "d123.cloudfront.net"),
+        ];
+        assert!(cases.len() >= 100);
+        let mut mismatches = Vec::new();
+        for (input, expected) in cases {
+            let actual = organizational_domain(input);
+            if actual != *expected {
+                mismatches.push(format!("{input}: got {actual}, expected {expected}"));
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "PSL mismatches:\n{}",
+            mismatches.join("\n")
+        );
+        assert!(domains_align("mail.bbc.co.uk", "news.bbc.co.uk", false));
+        assert!(!domains_align("evil.co.uk", "bbc.co.uk", false));
+        assert!(!domains_align("alice.github.io", "bob.github.io", false));
+        assert!(!domains_align("foo.appspot.com", "bar.appspot.com", false));
+        assert!(!domains_align("a.dept.gov.in", "b.other.gov.in", false));
     }
 
     #[test]

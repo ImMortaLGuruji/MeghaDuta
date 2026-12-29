@@ -24,7 +24,7 @@ impl RingDkimVerifier {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Canon {
+pub(crate) enum Canon {
     Simple,
     Relaxed,
 }
@@ -94,42 +94,72 @@ impl DkimSignatureVerifier for RingDkimVerifier {
         if signed_fields.is_empty() {
             return AuthVerdict::PermError;
         }
-        let Some(signing_input) = build_signing_input(headers_raw, &signed_fields, hdr_canon)
-        else {
-            return AuthVerdict::Fail;
+        let all_headers = split_header_lines(headers_raw);
+        let target_b = b_b64.replace(|c: char| c.is_ascii_whitespace(), "");
+        let matching_hdr = all_headers.iter().find(|h| {
+            let Some((name, val)) = h.split_once(':') else {
+                return false;
+            };
+            name.trim().eq_ignore_ascii_case("dkim-signature")
+                && extract_tag_value(val, "b")
+                    .map(|b| b.replace(|c: char| c.is_ascii_whitespace(), ""))
+                    .as_deref()
+                    == Some(target_b.as_str())
+        });
+        let signing_input = match matching_hdr {
+            Some(sig_raw) => {
+                build_signing_input_with_sig_header(headers_raw, &signed_fields, hdr_canon, sig_raw)
+            }
+            None => {
+                let Some(si) = build_signing_input(headers_raw, &signed_fields, hdr_canon) else {
+                    return AuthVerdict::Fail;
+                };
+                si
+            }
         };
 
         // 3. Verify asymmetric signature over signing_input.
-        match alg.as_str() {
-            "rsa-sha256" => {
-                if key_type != "rsa" {
-                    return AuthVerdict::Fail;
-                }
-                let pkcs1_key = unwrap_rsa_spki(&pub_bytes).unwrap_or(&pub_bytes);
-                let verifier = UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, pkcs1_key);
-                if verifier.verify(&signing_input, &sig_bytes).is_ok() {
-                    AuthVerdict::Pass
-                } else {
-                    AuthVerdict::Fail
-                }
-            }
-            "ed25519-sha256" => {
-                if key_type != "ed25519" || pub_bytes.len() != 32 {
-                    return AuthVerdict::Fail;
-                }
-                let verifier = UnparsedPublicKey::new(&ED25519, pub_bytes.as_slice());
-                if verifier.verify(&signing_input, &sig_bytes).is_ok() {
-                    AuthVerdict::Pass
-                } else {
-                    AuthVerdict::Fail
-                }
-            }
-            _ => AuthVerdict::PermError,
-        }
+        verify_asymmetric_signature(&alg, &key_type, &pub_bytes, &signing_input, &sig_bytes)
     }
 }
 
-fn parse_canonicalization(raw: &str) -> (Canon, Canon) {
+/// Verifies an asymmetric DKIM or ARC signature using `ring`.
+pub(crate) fn verify_asymmetric_signature(
+    alg: &str,
+    key_type: &str,
+    pub_bytes: &[u8],
+    signing_input: &[u8],
+    sig_bytes: &[u8],
+) -> AuthVerdict {
+    match alg {
+        "rsa-sha256" => {
+            if key_type != "rsa" {
+                return AuthVerdict::Fail;
+            }
+            let pkcs1_key = unwrap_rsa_spki(pub_bytes).unwrap_or(pub_bytes);
+            let verifier = UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, pkcs1_key);
+            if verifier.verify(signing_input, sig_bytes).is_ok() {
+                AuthVerdict::Pass
+            } else {
+                AuthVerdict::Fail
+            }
+        }
+        "ed25519-sha256" => {
+            if key_type != "ed25519" || pub_bytes.len() != 32 {
+                return AuthVerdict::Fail;
+            }
+            let verifier = UnparsedPublicKey::new(&ED25519, pub_bytes);
+            if verifier.verify(signing_input, sig_bytes).is_ok() {
+                AuthVerdict::Pass
+            } else {
+                AuthVerdict::Fail
+            }
+        }
+        _ => AuthVerdict::PermError,
+    }
+}
+
+pub(crate) fn parse_canonicalization(raw: &str) -> (Canon, Canon) {
     let lower = raw.trim().to_ascii_lowercase();
     let (h, b) = match lower.split_once('/') {
         Some((h, b)) => (h, b),
@@ -148,7 +178,7 @@ fn parse_canonicalization(raw: &str) -> (Canon, Canon) {
     (hc, bc)
 }
 
-fn split_headers_and_body(raw: &[u8]) -> (&[u8], &[u8]) {
+pub(crate) fn split_headers_and_body(raw: &[u8]) -> (&[u8], &[u8]) {
     if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
         (&raw[..pos], &raw[pos + 4..])
     } else {
@@ -157,7 +187,7 @@ fn split_headers_and_body(raw: &[u8]) -> (&[u8], &[u8]) {
 }
 
 /// Canonicalizes a message body per RFC 6376 §3.4.3 (`simple`) and §3.4.4 (`relaxed`).
-fn canonicalize_body(body: &[u8], canon: Canon) -> Vec<u8> {
+pub(crate) fn canonicalize_body(body: &[u8], canon: Canon) -> Vec<u8> {
     match canon {
         Canon::Simple => {
             if body.is_empty() {
@@ -229,7 +259,7 @@ fn canonicalize_body(body: &[u8], canon: Canon) -> Vec<u8> {
     }
 }
 
-fn split_header_lines(headers_raw: &[u8]) -> Vec<String> {
+pub(crate) fn split_header_lines(headers_raw: &[u8]) -> Vec<String> {
     let text = String::from_utf8_lossy(headers_raw);
     let mut headers: Vec<String> = Vec::new();
     for line in text.split("\r\n") {
@@ -248,7 +278,7 @@ fn split_header_lines(headers_raw: &[u8]) -> Vec<String> {
     headers
 }
 
-fn canonicalize_header_line(raw_header: &str, canon: Canon) -> String {
+pub(crate) fn canonicalize_header_line(raw_header: &str, canon: Canon) -> String {
     match canon {
         Canon::Simple => raw_header.to_string(),
         Canon::Relaxed => {
@@ -275,7 +305,7 @@ fn canonicalize_header_line(raw_header: &str, canon: Canon) -> String {
     }
 }
 
-fn strip_dkim_b_value(raw_header: &str) -> String {
+pub(crate) fn strip_dkim_b_value(raw_header: &str) -> String {
     let lower = raw_header.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut pos = 0usize;
@@ -306,11 +336,39 @@ fn strip_dkim_b_value(raw_header: &str) -> String {
     raw_header.to_string()
 }
 
-fn build_signing_input(
+pub(crate) fn build_signing_input(
     headers_raw: &[u8],
     signed_fields: &[String],
     hdr_canon: Canon,
 ) -> Option<Vec<u8>> {
+    build_signing_input_for_header(headers_raw, signed_fields, hdr_canon, "dkim-signature")
+}
+
+pub(crate) fn build_signing_input_for_header(
+    headers_raw: &[u8],
+    signed_fields: &[String],
+    hdr_canon: Canon,
+    signature_header_name: &str,
+) -> Option<Vec<u8>> {
+    let all_headers = split_header_lines(headers_raw);
+    let sig_raw = all_headers.iter().find(|h| {
+        h.split_once(':')
+            .is_some_and(|(n, _)| n.trim().eq_ignore_ascii_case(signature_header_name))
+    })?;
+    Some(build_signing_input_with_sig_header(
+        headers_raw,
+        signed_fields,
+        hdr_canon,
+        sig_raw,
+    ))
+}
+
+pub(crate) fn build_signing_input_with_sig_header(
+    headers_raw: &[u8],
+    signed_fields: &[String],
+    hdr_canon: Canon,
+    sig_raw: &str,
+) -> Vec<u8> {
     let all_headers = split_header_lines(headers_raw);
     let mut used = vec![false; all_headers.len()];
     let mut out = Vec::new();
@@ -328,17 +386,13 @@ fn build_signing_input(
         }
     }
 
-    // Append the DKIM-Signature header itself with empty b= value and NO trailing CRLF.
-    let dkim_raw = all_headers.iter().find(|h| {
-        h.split_once(':')
-            .is_some_and(|(n, _)| n.trim().eq_ignore_ascii_case("dkim-signature"))
-    })?;
-    let stripped = strip_dkim_b_value(dkim_raw);
+    // Append the exact signature header with empty b= value and NO trailing CRLF.
+    let stripped = strip_dkim_b_value(sig_raw);
     out.extend_from_slice(canonicalize_header_line(&stripped, hdr_canon).as_bytes());
-    Some(out)
+    out
 }
 
-fn extract_tag_value(raw: &str, tag: &str) -> Option<String> {
+pub(crate) fn extract_tag_value(raw: &str, tag: &str) -> Option<String> {
     for part in raw.split(';') {
         if let Some((k, v)) = part.trim().split_once('=') {
             if k.trim().eq_ignore_ascii_case(tag) {
@@ -347,6 +401,39 @@ fn extract_tag_value(raw: &str, tag: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Encodes bytes using standard RFC 4648 Base64.
+pub(crate) fn encode_base64(data: &[u8]) -> String {
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TBL[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TBL[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TBL[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TBL[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 /// Decodes standard RFC 4648 Base64, ignoring ASCII whitespace.
@@ -447,38 +534,6 @@ mod tests {
     use bytes::Bytes;
     use ring::rand::SystemRandom;
     use ring::signature::{Ed25519KeyPair, KeyPair};
-
-    fn encode_base64(data: &[u8]) -> String {
-        const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-        for chunk in data.chunks(3) {
-            let b0 = u32::from(chunk[0]);
-            let b1 = if chunk.len() > 1 {
-                u32::from(chunk[1])
-            } else {
-                0
-            };
-            let b2 = if chunk.len() > 2 {
-                u32::from(chunk[2])
-            } else {
-                0
-            };
-            let triple = (b0 << 16) | (b1 << 8) | b2;
-            out.push(TBL[((triple >> 18) & 0x3f) as usize] as char);
-            out.push(TBL[((triple >> 12) & 0x3f) as usize] as char);
-            if chunk.len() > 1 {
-                out.push(TBL[((triple >> 6) & 0x3f) as usize] as char);
-            } else {
-                out.push('=');
-            }
-            if chunk.len() > 2 {
-                out.push(TBL[(triple & 0x3f) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-        out
-    }
 
     #[test]
     fn ed25519_dkim_sign_verify_and_tamper_detection() -> Result<(), Box<dyn std::error::Error>> {

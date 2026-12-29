@@ -12,18 +12,20 @@ use anyhow::Context;
 use async_trait::async_trait;
 use clap::Parser;
 use meghaduta_config::{load_config, ServerConfig};
-use meghaduta_delivery::{DeliveryPlanner, DeliveryService, DsnGenerator, OutboundRelayEngine};
+use meghaduta_delivery::{
+    DeliveryPlanner, DeliveryService, DsnGenerator, OutboundRelayEngine, OutboundTlsPolicy,
+};
 use meghaduta_dns_hickory::HickoryDnsResolver;
 use meghaduta_domain::{
-    AttachmentBlobRef, BlobStore, Delivery, DeliveryRepository, DnsResolver, FlagSet, FolderId,
-    Hostname, Mail, MailMetadata, MailRepository, MailboxRepository, MetadataRepository,
-    RetryPolicy,
+    AttachmentBlobRef, BlobStore, Delivery, DeliveryRepository, DkimAlgorithm, DkimSigner,
+    DnsResolver, FlagSet, FolderId, Hostname, Mail, MailMetadata, MailRepository,
+    MailboxRepository, MetadataRepository, RetryPolicy,
 };
 use meghaduta_lifecycle::{LifecycleError, LifecycleSupervisor, ManagedService, ServiceState};
 use meghaduta_mime::{ContentType, MimeParser, MimePart, PartBody};
 use meghaduta_queue::{QueueService, QueueStorage};
 use meghaduta_scheduler::{SchedulableTask, SchedulerError, SequentialExecutor};
-use meghaduta_search::{extract_search_document, SearchIndex, TantivySearchIndex};
+use meghaduta_search::{extract_search_document, CommitPolicy, SearchIndex, TantivySearchIndex};
 use meghaduta_storage_maildir::{
     FilesystemBlobStore, FilesystemDeliveryRepository, FilesystemQueueStorage,
     MaildirMailRepository, MaildirMailboxRepository, MaildirMetadataRepository,
@@ -333,14 +335,33 @@ async fn main() -> anyhow::Result<()> {
         queue_storage,
         attachment_store,
     } = stores;
-    let search_index: Option<Arc<dyn SearchIndex>> = if cfg.storage.search_enabled {
+    let (search_index, search_flush_handle): (
+        Option<Arc<dyn SearchIndex>>,
+        Option<tokio::task::JoinHandle<()>>,
+    ) = if cfg.storage.search_enabled {
         let idx_path = cfg.storage.effective_search_index_path();
+        let policy = if cfg.storage.search_commit_max_docs == 0
+            || cfg.storage.search_commit_interval_secs == 0
+        {
+            CommitPolicy::Immediate
+        } else {
+            CommitPolicy::Batched {
+                max_docs: cfg.storage.search_commit_max_docs,
+                max_interval: Duration::from_secs(cfg.storage.search_commit_interval_secs),
+            }
+        };
         let idx = TantivySearchIndex::open(&idx_path)
-            .with_context(|| format!("failed to open search index at {}", idx_path.display()))?;
-        tracing::info!(search_index = %idx_path.display(), "worker Tantivy search indexing enabled");
-        Some(Arc::new(idx))
+            .with_context(|| format!("failed to open search index at {}", idx_path.display()))?
+            .with_commit_policy(policy);
+        let flush_handle = idx.spawn_flush_task();
+        tracing::info!(
+            search_index = %idx_path.display(),
+            commit_policy = ?policy,
+            "worker Tantivy search indexing enabled"
+        );
+        (Some(Arc::new(idx)), flush_handle)
     } else {
-        None
+        (None, None)
     };
     let queue_svc = QueueService::new(queue_storage);
     let dns: Arc<dyn DnsResolver> = Arc::new(
@@ -362,19 +383,50 @@ async fn main() -> anyhow::Result<()> {
         local_domains: cfg.server.local_domains.clone(),
         mailbox_repo: Arc::clone(&mailbox_repo),
         delivery_repo: Arc::clone(&delivery_repo),
-        search_index,
+        search_index: search_index.clone(),
     }))?;
     let _waves = pipeline
         .compile_waves()
         .context("failed to compile worker pipeline DAG")?;
 
+    let mut dkim_signers = Vec::with_capacity(cfg.dkim.keys.len());
+    for entry in &cfg.dkim.keys {
+        let dkim_domain = Hostname::parse(&entry.domain)
+            .with_context(|| format!("invalid dkim.keys domain '{}'", entry.domain))?;
+        let alg = DkimAlgorithm::parse(&entry.algorithm)
+            .with_context(|| format!("invalid dkim.keys algorithm '{}'", entry.algorithm))?;
+        let signer =
+            DkimSigner::from_pkcs8_pem_file(dkim_domain, &entry.selector, alg, &entry.key_path)
+                .with_context(|| {
+                    format!(
+                        "failed to load DKIM key for selector '{}' from {}",
+                        entry.selector,
+                        entry.key_path.display()
+                    )
+                })?;
+        tracing::info!(
+            domain = %entry.domain,
+            selector = %entry.selector,
+            algorithm = %alg.as_tag(),
+            "loaded outbound DKIM signer"
+        );
+        dkim_signers.push(Arc::new(signer));
+    }
+
+    let relay = OutboundRelayEngine::new(local_host.clone(), Duration::from_secs(30))
+        .with_tls_policy(OutboundTlsPolicy {
+            enabled: cfg.outbound.starttls_enabled,
+            require_tls: cfg.outbound.require_tls,
+            require_tls_domains: cfg.outbound.require_tls_domains.clone(),
+        });
     let delivery_svc = DeliveryService::new(
         Arc::clone(&delivery_repo),
         Arc::clone(&mail_repo),
         DeliveryPlanner::new(dns, local_host.clone(), 25),
-        OutboundRelayEngine::new(local_host.clone(), Duration::from_secs(30)),
+        relay,
         DsnGenerator::new(local_host).context("failed to initialize DSN generator")?,
-    );
+    )
+    .with_dkim_signers(dkim_signers);
 
     let mut supervisor = LifecycleSupervisor::new();
     supervisor.register(Arc::new(WorkerRuntimeService::new()))?;
@@ -417,6 +469,12 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    if let Some(handle) = search_flush_handle {
+        handle.abort();
+    }
+    if let Some(idx) = search_index {
+        let _ = idx.flush().await;
+    }
     supervisor.stop_all().await?;
     Ok(())
 }

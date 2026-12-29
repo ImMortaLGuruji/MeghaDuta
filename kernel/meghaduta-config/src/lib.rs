@@ -84,6 +84,15 @@ pub struct ServerConfig {
     /// Security policy settings.
     #[serde(default)]
     pub security: SecuritySection,
+    /// Outbound SMTP relay TLS settings.
+    #[serde(default)]
+    pub outbound: OutboundSection,
+    /// Outbound DKIM signing keys and selector rotation settings.
+    #[serde(default)]
+    pub dkim: DkimSection,
+    /// DMARC aggregate/forensic reporting settings.
+    #[serde(default)]
+    pub dmarc: DmarcSection,
 }
 
 impl Default for ServerConfig {
@@ -98,6 +107,9 @@ impl Default for ServerConfig {
             tls: TlsSection::default(),
             telemetry: TelemetrySection::default(),
             security: SecuritySection::default(),
+            outbound: OutboundSection::default(),
+            dkim: DkimSection::default(),
+            dmarc: DmarcSection::default(),
         }
     }
 }
@@ -206,6 +218,10 @@ pub struct StorageSection {
     pub search_enabled: bool,
     /// Optional path to the Tantivy search index directory.
     pub search_index_path: Option<PathBuf>,
+    /// Maximum pending documents before a batched Tantivy commit (`0` = immediate).
+    pub search_commit_max_docs: usize,
+    /// Maximum interval in seconds between batched Tantivy commits (`0` = immediate).
+    pub search_commit_interval_secs: u64,
 }
 
 impl Default for StorageSection {
@@ -217,6 +233,8 @@ impl Default for StorageSection {
             sqlite_path: None,
             search_enabled: false,
             search_index_path: None,
+            search_commit_max_docs: 100,
+            search_commit_interval_secs: 5,
         }
     }
 }
@@ -287,6 +305,75 @@ pub struct SecuritySection {
     pub require_tls_for_auth: Option<bool>,
     /// Optional path to Argon2id user credentials file (`username:phc_hash` per line).
     pub users_path: Option<PathBuf>,
+}
+
+/// Outbound SMTP relay TLS settings (RFC 3207).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct OutboundSection {
+    /// Attempt opportunistic `STARTTLS` when offered by the remote MX.
+    pub starttls_enabled: bool,
+    /// Reject plaintext outbound delivery if `STARTTLS` is unavailable or fails.
+    pub require_tls: bool,
+    /// Specific recipient/MX domains where TLS is strictly required even in opportunistic mode.
+    pub require_tls_domains: Vec<String>,
+}
+
+impl Default for OutboundSection {
+    fn default() -> Self {
+        Self {
+            starttls_enabled: true,
+            require_tls: false,
+            require_tls_domains: Vec::new(),
+        }
+    }
+}
+
+/// Single DKIM signing key entry supporting dual RSA-SHA256 / Ed25519 rotation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DkimKeyEntry {
+    /// Signing domain (`d=` tag).
+    pub domain: String,
+    /// Selector name (`s=` tag).
+    pub selector: String,
+    /// Algorithm (`rsa-sha256` or `ed25519-sha256`).
+    pub algorithm: String,
+    /// Path to PKCS#8 PEM private key file.
+    pub key_path: PathBuf,
+}
+
+/// Outbound DKIM signing configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DkimSection {
+    /// Configured signing keys (multiple entries enable dual-algorithm rotation).
+    pub keys: Vec<DkimKeyEntry>,
+}
+
+/// DMARC aggregate (`rua`) and forensic (`ruf`) reporting settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DmarcSection {
+    /// Enable collecting DMARC observations for aggregate reports.
+    pub reporting_enabled: bool,
+    /// Reporting organization name included in `<report_metadata>`.
+    pub org_name: String,
+    /// Contact email address included in `<report_metadata>`.
+    pub contact_email: String,
+    /// Maximum distinct observation buckets kept in memory.
+    pub max_buckets: usize,
+}
+
+impl Default for DmarcSection {
+    fn default() -> Self {
+        Self {
+            reporting_enabled: false,
+            org_name: "MeghaDuta".to_string(),
+            contact_email: "dmarc-reports@localhost".to_string(),
+            max_buckets: 10_000,
+        }
+    }
 }
 
 /// Trait implemented by subsystems supporting safe runtime configuration hot-reload.
@@ -489,6 +576,37 @@ fn apply_env_overrides(cfg: &mut ServerConfig) -> Result<(), ConfigError> {
                 ),
             })?;
         cfg.security.require_tls_for_auth = Some(val);
+    }
+    if let Ok(v) = std::env::var("MEGHADUTA__OUTBOUND__STARTTLS_ENABLED") {
+        cfg.outbound.starttls_enabled =
+            v.parse::<bool>().map_err(|err| ConfigError::Validation {
+                field: "outbound.starttls_enabled",
+                reason: format!("invalid boolean in MEGHADUTA__OUTBOUND__STARTTLS_ENABLED: {err}"),
+            })?;
+    }
+    if let Ok(v) = std::env::var("MEGHADUTA__OUTBOUND__REQUIRE_TLS") {
+        cfg.outbound.require_tls = v.parse::<bool>().map_err(|err| ConfigError::Validation {
+            field: "outbound.require_tls",
+            reason: format!("invalid boolean in MEGHADUTA__OUTBOUND__REQUIRE_TLS: {err}"),
+        })?;
+    }
+    if let Ok(v) = std::env::var("MEGHADUTA__STORAGE__SEARCH_COMMIT_MAX_DOCS") {
+        cfg.storage.search_commit_max_docs =
+            v.parse::<usize>().map_err(|err| ConfigError::Validation {
+                field: "storage.search_commit_max_docs",
+                reason: format!(
+                    "invalid integer in MEGHADUTA__STORAGE__SEARCH_COMMIT_MAX_DOCS: {err}"
+                ),
+            })?;
+    }
+    if let Ok(v) = std::env::var("MEGHADUTA__STORAGE__SEARCH_COMMIT_INTERVAL_SECS") {
+        cfg.storage.search_commit_interval_secs =
+            v.parse::<u64>().map_err(|err| ConfigError::Validation {
+                field: "storage.search_commit_interval_secs",
+                reason: format!(
+                    "invalid integer in MEGHADUTA__STORAGE__SEARCH_COMMIT_INTERVAL_SECS: {err}"
+                ),
+            })?;
     }
     Ok(())
 }

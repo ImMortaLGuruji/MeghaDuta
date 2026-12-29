@@ -4,7 +4,7 @@
 [![Rust: 1.88+](https://img.shields.io/badge/Rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 [![Architecture: 5-Layer Dependency](https://img.shields.io/badge/Architecture-5--Layer%20Dependency-emerald.svg)](docs/handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md)
 [![Standards: RFC-Informed](https://img.shields.io/badge/Standards-RFC--Informed-purple.svg)](docs/handbook/part1_foundations/ch01_anatomy_of_internet_email.md)
-[![Version: 0.2.0](https://img.shields.io/badge/Version-0.2.0-informational.svg)](CHANGELOG.md)
+[![Version: 0.3.0](https://img.shields.io/badge/Version-0.3.0-informational.svg)](CHANGELOG.md)
 
 An educational, standards-oriented, functional Internet email server built from first principles in Rust.
 
@@ -78,7 +78,7 @@ flowchart TB
 
 ---
 
-## Self-Contained Handbook (6 Parts, 15 Sequential Chapters)
+## Self-Contained Handbook (6 Parts, 16 Sequential Chapters)
 
 Documentation is organized as **one unified sequential textbook** where every chapter builds directly on the previous one, supported by Hands-On Labs, Reference Tables, and ADRs:
 
@@ -89,20 +89,20 @@ Documentation is organized as **one unified sequential textbook** where every ch
 | **Part III - Trust, Crypto & Security**    | [Ch 07](docs/handbook/part3_security/ch07_transport_crypto_and_secrets.md) - [Ch 08](docs/handbook/part3_security/ch08_spf_dkim_dmarc_and_arc.md)                          | TLS/PKI/`rustls`, Argon2id, recursive SPF, `RingDkimVerifier`, DMARC, ARC.       |
 | **Part IV - Storage, Durability & Search** | [Ch 09](docs/handbook/part4_storage/ch09_posix_durability_and_maildir.md) - [Ch 11](docs/handbook/part4_storage/ch11_full_text_search_with_tantivy.md)                     | POSIX `fsync`/`rename`, Maildir++, SHA-256 blobs, SQLite WAL `v2`, Tantivy BM25. |
 | **Part V - Architecture & Rust Code**      | [Ch 12](docs/handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md) - [Ch 14](docs/handbook/part5_architecture/ch14_rust_idioms_and_code_walkthroughs.md) | 5-layer architecture, 27-crate catalog, Tokio/FSM/DAG, end-to-end walkthroughs.  |
-| **Part VI - Wire Traces, CI & Roadmap**    | [Ch 15](docs/handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md)                                                                                       | Annotated wire traces, 4-tier testing pyramid, 5 CI gates, roadmap.              |
+| **Part VI - Wire Traces, Trust & CI**      | [Ch 15](docs/handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md) - [Ch 16](docs/handbook/part6_verification/ch16_outbound_trust_dkim_signing_and_arc.md) | Wire traces, 4-tier testing, 5 CI gates, outbound TLS, DKIM signing, PSL, ARC.   |
 
 ### Start Here & Companion Guides
 
-- **[`docs/INDEX.md`](docs/INDEX.md):** Master Table of Contents mapping all 15 chapters, 6 labs, 3 references, and 17 ADRs.
+- **[`docs/INDEX.md`](docs/INDEX.md):** Master Table of Contents mapping all 16 chapters, 7 labs, 3 references, and 18 ADRs.
 - **[`docs/00_start_here/quickstart.md`](docs/00_start_here/quickstart.md):** Run all 4 daemons locally in 10 minutes with [`config.example.toml`](config.example.toml).
 - **[`docs/00_start_here/reading_tracks.md`](docs/00_start_here/reading_tracks.md):** 4 guided learning paths (Email Internals, Systems, Rust Contributor, Quick Reference).
-- **[`docs/labs/`](docs/INDEX.md#hands-on-labs-docslabs):** 6 hands-on labs with expected outputs and answer keys.
+- **[`docs/labs/`](docs/INDEX.md#hands-on-labs-docslabs):** 7 hands-on labs with expected outputs and answer keys.
 - **[`docs/reference/`](docs/INDEX.md#single-source-reference-tables-docsreference):** RFC digest, protocol status codes, and config/CLI reference.
 - **[`GLOSSARY.md`](GLOSSARY.md):** Canonical Ubiquitous Language and RFC index.
 - **[`CONTRIBUTING.md`](CONTRIBUTING.md):** Contributor pre-code checklist, code style, testing requirements, and PR workflow.
 - **[`SECURITY.md`](SECURITY.md):** Security policies, platform security vs email authentication, and parser guardrails.
 - **[`CHANGELOG.md`](CHANGELOG.md):** SemVer release history adhering to Keep a Changelog.
-- **[`docs/adr/`](docs/adr/):** Architectural Decision Records (ADR-001 through ADR-017).
+- **[`docs/adr/`](docs/adr/):** Architectural Decision Records (ADR-001 through ADR-018).
 
 ---
 
@@ -202,7 +202,7 @@ meghaduta/
 
 ## Implementation Status & Roadmap
 
-**Current Status:** `v0.2.0` release-ready across all 27 workspace crates (see [`CHANGELOG.md`](CHANGELOG.md) and [`Chapter 15 §15.4`](docs/handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md)).
+**Current Status:** `v0.3.0` implemented across all 27 workspace crates (see [`CHANGELOG.md`](CHANGELOG.md) and [`Chapter 15 §15.4`](docs/handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md)).
 
 ### Canonical 10-Step MVP Implementation Order
 
@@ -232,8 +232,8 @@ The platform evolves cleanly from a single-node learning server to an independen
 
 - **`v0.1.0` [Done]:** MVP single-node server (SMTP/IMAP/POP3, Maildir++, fail-closed auth, RFC 3464 DSNs).
 - **`v0.2.0` [Done]:** SQLite WAL (`v2`) with reader pooling, SHA-256 attachment deduplication, Tantivy full-text search, `RingDkimVerifier` (RSA-SHA256 & Ed25519), recursive SPF, cross-process `IDLE` polling & POP3 lease locks, expanded IMAP `SEARCH`/`FETCH`.
-- **`v0.3.0` [Next]:** Outbound trust & federation auth (outbound `STARTTLS`, dual DKIM signing, real PSL, `Authentication-Results`, ARC, DMARC `rua`/`ruf`, full `SMTPUTF8`, batched Tantivy commits).
-- **`v0.4.0`:** Full IMAP4rev2 parity + `imaptest`, Sieve, LMTP, POP3 `STLS`/`TOP`, real MUA interop matrix.
+- **`v0.3.0` [Done]:** Outbound trust & federation auth (outbound `STARTTLS`, dual DKIM signing, real PSL, `Authentication-Results`, ARC, DMARC `rua`/`ruf`, full `SMTPUTF8`, batched Tantivy commits).
+- **`v0.4.0` [Next]:** Full IMAP4rev2 parity + `imaptest`, Sieve, LMTP, POP3 `STLS`/`TOP`, real MUA interop matrix.
 - **`v0.5.0`:** Defense-in-depth & supply chain (ACME, DANE, MTA-STS, TLS-RPT, rate limits/auto-ban, MFA/OIDC, `seccomp`/`landlock`, optional encryption at rest, SBOM/SLSA signed builds).
 - **`v0.6.0`:** Clustered scale & HA (PostgreSQL `SKIP LOCKED` + `LISTEN/NOTIFY`, S3 CAS blobs + GC, parallel `DagScheduler`, `SIGHUP` hot reload, backup/restore & migration CLI).
 - **`v0.7.0`:** Sandboxed Wasm/sidecar plugins (ClamAV/Rspamd), OpenTelemetry/Prometheus, `doctor` CLI, quotas.

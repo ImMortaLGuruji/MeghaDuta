@@ -1,4 +1,4 @@
-# MeghaDūta v0.1.x Configuration Example
+# MeghaDūta v0.3.x Configuration Example
 # Copy to config.toml and adjust paths, hostnames, and domains for your environment.
 # Validate with: meghaduta-cli config-check --config config.toml
 #
@@ -51,6 +51,9 @@ spool_dir = "/var/spool/meghaduta"
 search_enabled = false
 # Optional Tantivy index directory (defaults to <spool_dir>/search_index).
 # search_index_path = "/var/spool/meghaduta/search_index"
+# Batched Tantivy commit thresholds (v0.3.0; set either to 0 for immediate commit).
+search_commit_max_docs = 100
+search_commit_interval_secs = 5
 
 [tls]
 # PEM-encoded certificate chain (fullchain) and PKCS#8 / PKCS#1 / SEC1 private key.
@@ -71,3 +74,31 @@ require_tls_for_auth = true
 # Argon2id user credentials file (format: username:<phc_hash>).
 # Create with: echo 'secret-pass' | meghaduta-cli user-add --users-file users.db --username alice --password-stdin
 users_path = "/etc/meghaduta/users.db"
+
+[outbound]
+# Attempt opportunistic STARTTLS (RFC 3207) on outbound Port 25 relay (v0.3.0).
+starttls_enabled = true
+# If true, defer delivery whenever the remote MX does not offer STARTTLS.
+require_tls = false
+# Optional list of domains (exact or ".suffix") requiring TLS even in opportunistic mode.
+# require_tls_domains = ["bank.example", ".gov"]
+
+# Outbound DKIM signing keys (v0.3.0). Multiple entries enable dual RSA/Ed25519 rotation.
+# [[dkim.keys]]
+# domain = "example.com"
+# selector = "ed2026"
+# algorithm = "ed25519-sha256"
+# key_path = "/etc/meghaduta/dkim/ed2026.pem"
+#
+# [[dkim.keys]]
+# domain = "example.com"
+# selector = "rsa2026"
+# algorithm = "rsa-sha256"
+# key_path = "/etc/meghaduta/dkim/rsa2026.pem"
+
+[dmarc]
+# Enable bounded in-memory DMARC aggregate report observation collection (v0.3.0).
+reporting_enabled = false
+org_name = "MeghaDuta"
+contact_email = "dmarc-reports@example.com"
+max_buckets = 10000

@@ -11,7 +11,8 @@ use clap::Parser;
 use meghaduta_config::{load_config, ServerConfig};
 use meghaduta_dns_hickory::HickoryDnsResolver;
 use meghaduta_domain::{
-    DmarcProcessor, DnsResolver, MailId, MailProcessor, MailRepository, RingDkimVerifier,
+    ArcValidator, DmarcProcessor, DnsResolver, MailId, MailProcessor, MailRepository,
+    RingDkimVerifier,
 };
 use meghaduta_networking::{ConnectionLimiter, NetworkListener, TlsConfig};
 use meghaduta_queue::{QueueService, QueueStorage};
@@ -120,10 +121,15 @@ async fn main() -> anyhow::Result<()> {
         HickoryDnsResolver::try_new(meghaduta_dns_hickory::DEFAULT_DNS_TIMEOUT)
             .context("failed to initialize DNS resolver")?,
     );
-    // DmarcProcessor runs SPF and cryptographic DKIM (RSA-SHA256 / Ed25519) once per message.
-    let inband_processors: Vec<Arc<dyn MailProcessor>> = vec![Arc::new(
-        DmarcProcessor::with_verifier(dns, Arc::new(RingDkimVerifier::new())),
-    )];
+    // DmarcProcessor runs SPF and cryptographic DKIM (RSA-SHA256 / Ed25519) once per message;
+    // ArcValidator checks any existing RFC 8617 ARC chain for Authentication-Results.
+    let inband_processors: Vec<Arc<dyn MailProcessor>> = vec![
+        Arc::new(DmarcProcessor::with_verifier(
+            Arc::clone(&dns),
+            Arc::new(RingDkimVerifier::new()),
+        )),
+        Arc::new(ArcValidator::new(dns)),
+    ];
 
     let limiter = ConnectionLimiter::new(
         cfg.server.max_connections,

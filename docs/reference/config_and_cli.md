@@ -38,6 +38,8 @@ Unknown TOML keys are rejected strictly (`#[serde(deny_unknown_fields)]`). Top-l
 | `storage.sqlite_path`            | `Option<PathBuf>`      | `None`                               | `MEGHADUTA__STORAGE__SQLITE_PATH`           | Defaults to `<spool_dir>/meghaduta.db`.                |
 | `storage.search_enabled`         | `bool`                 | `false`                              | `MEGHADUTA__STORAGE__SEARCH_ENABLED`        | Enables Tantivy indexing (`worker`) & query (`imapd`). |
 | `storage.search_index_path`      | `Option<PathBuf>`      | `None`                               | `MEGHADUTA__STORAGE__SEARCH_INDEX_PATH`     | Defaults to `<spool_dir>/search_index`.                |
+| `storage.search_commit_max_docs` | `usize`                | `100`                                | `MEGHADUTA__STORAGE__SEARCH_COMMIT_MAX_DOCS` | Pending writes before auto-commit (`0` = immediate).  |
+| `storage.search_commit_interval_secs` | `u64`             | `5`                                  | `MEGHADUTA__STORAGE__SEARCH_COMMIT_INTERVAL_SECS` | Timer flush interval in seconds (`0` = immediate). |
 | `tls.cert_path`                  | `PathBuf`              | `"/etc/meghaduta/tls/fullchain.pem"` | `MEGHADUTA__TLS__CERT_PATH`                 | PEM certificate chain.                                 |
 | `tls.key_path`                   | `PathBuf`              | `"/etc/meghaduta/tls/privkey.pem"`   | `MEGHADUTA__TLS__KEY_PATH`                  | PKCS#8 / PKCS#1 / SEC1 PEM key.                        |
 | `telemetry.level`                | `String`               | `"info"`                             | `MEGHADUTA__TELEMETRY__LEVEL`               | `EnvFilter` directive.                                 |
@@ -45,6 +47,14 @@ Unknown TOML keys are rejected strictly (`#[serde(deny_unknown_fields)]`). Top-l
 | `security.admin_token`           | `Option<SecretString>` | `None`                               | -                                           | Redacted from logs/debug.                              |
 | `security.require_tls_for_auth`  | `Option<bool>`         | `Some(true)`                         | `MEGHADUTA__SECURITY__REQUIRE_TLS_FOR_AUTH` | RFC 8314 TLS gate.                                     |
 | `security.users_path`            | `Option<PathBuf>`      | `None`                               | `MEGHADUTA__SECURITY__USERS_PATH`           | Argon2id `username:phc_hash` file.                     |
+| `outbound.starttls_enabled`      | `bool`                 | `true`                               | `MEGHADUTA__OUTBOUND__STARTTLS_ENABLED`     | Opportunistic outbound `STARTTLS` (RFC 3207).          |
+| `outbound.require_tls`           | `bool`                 | `false`                              | `MEGHADUTA__OUTBOUND__REQUIRE_TLS`          | Reject plaintext-only remote MX targets.               |
+| `outbound.require_tls_domains`   | `Vec<String>`          | `[]`                                 | -                                           | Per-domain strict TLS enforcement (`exact`/`.suffix`). |
+| `dkim.keys`                      | `Vec<DkimKeyEntry>`    | `[]`                                 | -                                           | Dual RSA/Ed25519 PKCS#8 PEM signing keys.              |
+| `dmarc.reporting_enabled`        | `bool`                 | `false`                              | -                                           | Enable bounded DMARC aggregate report collection.      |
+| `dmarc.org_name`                 | `String`               | `"MeghaDuta"`                        | -                                           | `<org_name>` in RFC 7489 XML reports.                  |
+| `dmarc.contact_email`            | `String`               | `"dmarc-reports@localhost"`          | -                                           | `<email>` in RFC 7489 XML reports.                     |
+| `dmarc.max_buckets`              | `usize`                | `10000`                              | -                                           | Max distinct observation buckets in memory.            |
 
 ---
 

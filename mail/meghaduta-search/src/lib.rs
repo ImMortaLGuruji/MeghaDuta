@@ -7,7 +7,9 @@
 //! [`rebuild_user_folder`].
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use meghaduta_domain::{DomainError, FolderId, Mail, MailId, MailRepository, MailboxRepository};
@@ -106,10 +108,26 @@ pub struct SearchHit {
     pub score: f32,
 }
 
+/// Commit strategy controlling when Tantivy writes segments and reloads readers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CommitPolicy {
+    /// Commit and reload immediately after every write (default; best for deterministic tests).
+    #[default]
+    Immediate,
+    /// Buffer writes in memory and commit when `max_docs` pending mutations accumulate
+    /// or when [`TantivySearchIndex::flush`] (or its background timer) fires.
+    Batched {
+        /// Number of pending documents that triggers an automatic commit.
+        max_docs: usize,
+        /// Target background flush interval.
+        max_interval: Duration,
+    },
+}
+
 /// Rebuildable derived full-text search index port.
 #[async_trait]
 pub trait SearchIndex: Send + Sync {
-    /// Inserts or replaces `doc` in the index and makes it visible to readers.
+    /// Inserts or replaces `doc` in the index.
     async fn index_document(&self, doc: &SearchDocument) -> Result<(), SearchError>;
 
     /// Removes the indexed document for `(user, folder, mail_id)`.
@@ -122,6 +140,11 @@ pub trait SearchIndex: Send + Sync {
 
     /// Clears all documents from the index.
     async fn clear(&self) -> Result<(), SearchError>;
+
+    /// Flushes any pending batched writes and reloads readers immediately.
+    async fn flush(&self) -> Result<(), SearchError> {
+        Ok(())
+    }
 
     /// Executes a full-text [`SearchQuery`] scoped to `query.user`.
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, SearchError>;
@@ -177,18 +200,22 @@ fn make_doc_key(user: &str, folder: &FolderId, mail_id: &MailId) -> String {
     )
 }
 
-/// In-process Tantivy-backed [`SearchIndex`].
+/// In-process Tantivy-backed [`SearchIndex`] with optional batched commits.
 #[derive(Clone)]
 pub struct TantivySearchIndex {
     index: Index,
     reader: IndexReader,
     writer: Arc<Mutex<IndexWriter>>,
     fields: SchemaFields,
+    commit_policy: CommitPolicy,
+    pending_docs: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for TantivySearchIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TantivySearchIndex").finish()
+        f.debug_struct("TantivySearchIndex")
+            .field("commit_policy", &self.commit_policy)
+            .finish()
     }
 }
 
@@ -222,6 +249,41 @@ impl TantivySearchIndex {
         Self::from_index(index, fields)
     }
 
+    /// Configures the index [`CommitPolicy`] (default: [`CommitPolicy::Immediate`]).
+    #[must_use]
+    pub const fn with_commit_policy(mut self, policy: CommitPolicy) -> Self {
+        self.commit_policy = policy;
+        self
+    }
+
+    /// Returns the number of buffered mutations awaiting a commit.
+    #[must_use]
+    pub fn pending_count(&self) -> usize {
+        self.pending_docs.load(Ordering::Relaxed)
+    }
+
+    /// Spawns a background timer task that flushes pending writes whenever
+    /// [`CommitPolicy::Batched`] is configured.
+    #[must_use]
+    pub fn spawn_flush_task(&self) -> Option<tokio::task::JoinHandle<()>> {
+        let CommitPolicy::Batched { max_interval, .. } = self.commit_policy else {
+            return None;
+        };
+        let this = self.clone();
+        Some(tokio::spawn(async move {
+            let mut interval = tokio::time::interval(max_interval.max(Duration::from_millis(100)));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                if this.pending_count() > 0 {
+                    if let Err(err) = this.flush().await {
+                        tracing::warn!(error = %err, "periodic Tantivy flush failed");
+                    }
+                }
+            }
+        }))
+    }
+
     fn from_index(index: Index, fields: SchemaFields) -> Result<Self, SearchError> {
         let writer = index.writer(WRITER_MEMORY_BYTES)?;
         let reader = index.reader()?;
@@ -230,6 +292,8 @@ impl TantivySearchIndex {
             reader,
             writer: Arc::new(Mutex::new(writer)),
             fields,
+            commit_policy: CommitPolicy::Immediate,
+            pending_docs: Arc::new(AtomicUsize::new(0)),
         })
     }
 }
@@ -240,6 +304,8 @@ impl SearchIndex for TantivySearchIndex {
         let doc_owned = document.clone();
         let writer = Arc::clone(&self.writer);
         let reader = self.reader.clone();
+        let pending_docs = Arc::clone(&self.pending_docs);
+        let policy = self.commit_policy;
         let fields = self.fields;
         tokio::task::spawn_blocking(move || {
             let mut w = writer.lock().map_err(|_| SearchError::LockPoisoned)?;
@@ -257,8 +323,16 @@ impl SearchIndex for TantivySearchIndex {
                 fields.subject => doc_owned.subject,
                 fields.body => doc_owned.body,
             ))?;
-            w.commit()?;
-            reader.reload()?;
+            let pending = pending_docs.fetch_add(1, Ordering::Relaxed) + 1;
+            let commit_now = match policy {
+                CommitPolicy::Immediate => true,
+                CommitPolicy::Batched { max_docs, .. } => pending >= max_docs.max(1),
+            };
+            if commit_now {
+                w.commit()?;
+                reader.reload()?;
+                pending_docs.store(0, Ordering::Relaxed);
+            }
             Ok::<(), SearchError>(())
         })
         .await
@@ -274,12 +348,37 @@ impl SearchIndex for TantivySearchIndex {
         let key = make_doc_key(user, folder, mail_id);
         let writer = Arc::clone(&self.writer);
         let reader = self.reader.clone();
+        let pending_docs = Arc::clone(&self.pending_docs);
+        let policy = self.commit_policy;
         let key_field = self.fields.doc_key;
         tokio::task::spawn_blocking(move || {
             let mut w = writer.lock().map_err(|_| SearchError::LockPoisoned)?;
             w.delete_term(Term::from_field_text(key_field, &key));
+            let pending = pending_docs.fetch_add(1, Ordering::Relaxed) + 1;
+            let commit_now = match policy {
+                CommitPolicy::Immediate => true,
+                CommitPolicy::Batched { max_docs, .. } => pending >= max_docs.max(1),
+            };
+            if commit_now {
+                w.commit()?;
+                reader.reload()?;
+                pending_docs.store(0, Ordering::Relaxed);
+            }
+            Ok::<(), SearchError>(())
+        })
+        .await
+        .map_err(|err| SearchError::Join(err.to_string()))?
+    }
+
+    async fn flush(&self) -> Result<(), SearchError> {
+        let writer = Arc::clone(&self.writer);
+        let reader = self.reader.clone();
+        let pending_docs = Arc::clone(&self.pending_docs);
+        tokio::task::spawn_blocking(move || {
+            let mut w = writer.lock().map_err(|_| SearchError::LockPoisoned)?;
             w.commit()?;
             reader.reload()?;
+            pending_docs.store(0, Ordering::Relaxed);
             Ok::<(), SearchError>(())
         })
         .await
@@ -289,11 +388,13 @@ impl SearchIndex for TantivySearchIndex {
     async fn clear(&self) -> Result<(), SearchError> {
         let writer = Arc::clone(&self.writer);
         let reader = self.reader.clone();
+        let pending_docs = Arc::clone(&self.pending_docs);
         tokio::task::spawn_blocking(move || {
             let mut w = writer.lock().map_err(|_| SearchError::LockPoisoned)?;
             w.delete_all_documents()?;
             w.commit()?;
             reader.reload()?;
+            pending_docs.store(0, Ordering::Relaxed);
             Ok::<(), SearchError>(())
         })
         .await
@@ -598,6 +699,66 @@ mod tests {
         assert_eq!(hits[0].mail_id, mail.id);
 
         let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tantivy_batched_commits_flush_on_threshold_and_explicit_flush(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let idx = TantivySearchIndex::open_in_memory()?.with_commit_policy(CommitPolicy::Batched {
+            max_docs: 2,
+            max_interval: Duration::from_secs(60),
+        });
+        let inbox = FolderId::inbox();
+        let m1 = sample_mail(b"From: a@b.com\r\nSubject: Batch one\r\n\r\nalpha")?;
+        let m2 = sample_mail(b"From: a@b.com\r\nSubject: Batch two\r\n\r\nbeta")?;
+        let m3 = sample_mail(b"From: a@b.com\r\nSubject: Batch three\r\n\r\ngamma")?;
+
+        idx.index_document(&extract_search_document("alice", &inbox, 1, &m1))
+            .await?;
+        assert_eq!(idx.pending_count(), 1);
+        let before = idx
+            .search(&SearchQuery {
+                user: "alice".to_string(),
+                folder: Some(inbox.clone()),
+                field: SearchField::Body,
+                text: "alpha".to_string(),
+                limit: 10,
+            })
+            .await?;
+        assert!(before.is_empty());
+
+        // Second doc reaches max_docs=2 -> triggers automatic commit!
+        idx.index_document(&extract_search_document("alice", &inbox, 2, &m2))
+            .await?;
+        assert_eq!(idx.pending_count(), 0);
+        let after_auto = idx
+            .search(&SearchQuery {
+                user: "alice".to_string(),
+                folder: Some(inbox.clone()),
+                field: SearchField::Body,
+                text: "alpha".to_string(),
+                limit: 10,
+            })
+            .await?;
+        assert_eq!(after_auto.len(), 1);
+
+        // Third doc stays buffered until explicit flush().
+        idx.index_document(&extract_search_document("alice", &inbox, 3, &m3))
+            .await?;
+        assert_eq!(idx.pending_count(), 1);
+        idx.flush().await?;
+        assert_eq!(idx.pending_count(), 0);
+        let after_flush = idx
+            .search(&SearchQuery {
+                user: "alice".to_string(),
+                folder: Some(inbox),
+                field: SearchField::Body,
+                text: "gamma".to_string(),
+                limit: 10,
+            })
+            .await?;
+        assert_eq!(after_flush.len(), 1);
         Ok(())
     }
 }
