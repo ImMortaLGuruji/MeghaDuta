@@ -9,9 +9,8 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use rustls::pki_types::{
-    CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
-};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsAcceptor;
@@ -63,40 +62,41 @@ impl TlsConfig {
         cert_path: &std::path::Path,
         key_path: &std::path::Path,
     ) -> Result<Self, NetworkingError> {
-        let cert_pem = std::fs::read_to_string(cert_path)?;
-        let key_pem = std::fs::read_to_string(key_path)?;
-        let certs = parse_pem_blocks(&cert_pem, "CERTIFICATE")
-            .into_iter()
-            .map(CertificateDer::from)
-            .collect::<Vec<_>>();
+        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
+            .map_err(|err| {
+                NetworkingError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "failed to read certificate PEM {}: {err}",
+                        cert_path.display()
+                    ),
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| {
+                NetworkingError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "invalid certificate PEM block in {}: {err}",
+                        cert_path.display()
+                    ),
+                ))
+            })?;
         if certs.is_empty() {
             return Err(NetworkingError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "no CERTIFICATE blocks found in PEM file",
             )));
         }
-        let key_der = parse_pem_blocks(&key_pem, "PRIVATE KEY")
-            .into_iter()
-            .next()
-            .map(|b| PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(b)))
-            .or_else(|| {
-                parse_pem_blocks(&key_pem, "RSA PRIVATE KEY")
-                    .into_iter()
-                    .next()
-                    .map(|b| PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(b)))
-            })
-            .or_else(|| {
-                parse_pem_blocks(&key_pem, "EC PRIVATE KEY")
-                    .into_iter()
-                    .next()
-                    .map(|b| PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(b)))
-            })
-            .ok_or_else(|| {
-                NetworkingError::Io(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "no PRIVATE KEY block found in PEM file",
-                ))
-            })?;
+        let key_der = PrivateKeyDer::from_pem_file(key_path).map_err(|err| {
+            NetworkingError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "failed to parse private key PEM {}: {err}",
+                    key_path.display()
+                ),
+            ))
+        })?;
         Self::from_der(certs, key_der)
     }
 
@@ -155,6 +155,7 @@ impl ConnectionLimiter {
     /// Returns [`NetworkingError::ConnectionLimitExceeded`] if either the global
     /// or per-IP limit is reached.
     pub fn try_acquire(&self, ip: IpAddr) -> Result<ConnectionPermit, NetworkingError> {
+        let bucket = bucket_ip(ip);
         let global_permit = self
             .global
             .clone()
@@ -165,7 +166,7 @@ impl ConnectionLimiter {
             .per_ip_counts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let count = guard.entry(ip).or_insert(0);
+        let count = guard.entry(bucket).or_insert(0);
         if *count >= self.max_per_ip {
             return Err(NetworkingError::ConnectionLimitExceeded { ip });
         }
@@ -173,20 +174,21 @@ impl ConnectionLimiter {
         drop(guard);
 
         Ok(ConnectionPermit {
-            ip,
+            ip: bucket,
             _global: global_permit,
             per_ip_counts: Arc::clone(&self.per_ip_counts),
         })
     }
 
-    /// Returns the current active connection count for `ip`.
+    /// Returns the current active connection count for `ip` (or its IPv6 `/64` prefix).
     #[must_use]
     pub fn active_for_ip(&self, ip: IpAddr) -> usize {
+        let bucket = bucket_ip(ip);
         let guard = self
             .per_ip_counts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.get(&ip).copied().unwrap_or(0)
+        guard.get(&bucket).copied().unwrap_or(0)
     }
 }
 
@@ -290,70 +292,20 @@ impl NetworkListener {
     }
 }
 
-fn parse_pem_blocks(pem: &str, label: &str) -> Vec<Vec<u8>> {
-    let begin = format!("-----BEGIN {label}-----");
-    let end = format!("-----END {label}-----");
-    let mut blocks = Vec::new();
-    let mut rest = pem;
-    while let Some(start) = rest.find(&begin) {
-        let after_begin = &rest[start + begin.len()..];
-        let Some(end_idx) = after_begin.find(&end) else {
-            break;
-        };
-        let b64_body = &after_begin[..end_idx];
-        if let Some(der) = decode_pem_b64(b64_body) {
-            blocks.push(der);
-        }
-        rest = &after_begin[end_idx + end.len()..];
-    }
-    blocks
-}
-
-fn decode_pem_b64(input: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut buf = [0u8; 4];
-    let mut count = 0usize;
-    let mut pad = 0usize;
-    for b in input.bytes() {
-        if b.is_ascii_whitespace() {
-            continue;
-        }
-        if b == b'=' {
-            buf[count] = 0;
-            count += 1;
-            pad += 1;
-        } else {
-            let v = match b {
-                b'A'..=b'Z' => b - b'A',
-                b'a'..=b'z' => b - b'a' + 26,
-                b'0'..=b'9' => b - b'0' + 52,
-                b'+' => 62,
-                b'/' => 63,
-                _ => return None,
-            };
-            buf[count] = v;
-            count += 1;
-        }
-        if count == 4 {
-            let n = (u32::from(buf[0]) << 18)
-                | (u32::from(buf[1]) << 12)
-                | (u32::from(buf[2]) << 6)
-                | u32::from(buf[3]);
-            out.push(((n >> 16) & 0xff) as u8);
-            if pad < 2 {
-                out.push(((n >> 8) & 0xff) as u8);
+fn bucket_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                IpAddr::V4(mapped)
+            } else {
+                let segs = v6.segments();
+                IpAddr::V6(std::net::Ipv6Addr::new(
+                    segs[0], segs[1], segs[2], segs[3], 0, 0, 0, 0,
+                ))
             }
-            if pad == 0 {
-                out.push((n & 0xff) as u8);
-            }
-            count = 0;
-            pad = 0;
         }
     }
-    if count != 0 {
-        return None;
-    }
-    Some(out)
 }
 
 #[cfg(test)]
@@ -385,7 +337,30 @@ mod tests {
         drop(p1);
         drop(p2);
         assert_eq!(limiter.active_for_ip(ip1), 0);
+
+        // IPv6 /64 prefix bucketing prevents rotation within a single /64.
+        let v6a: IpAddr = "2001:db8:abcd:1234::1".parse().unwrap_or(ip1);
+        let v6b: IpAddr = "2001:db8:abcd:1234:feed:beef::9".parse().unwrap_or(ip1);
+        let _pv1 = limiter.try_acquire(v6a)?;
+        let _pv2 = limiter.try_acquire(v6b)?;
+        assert_eq!(limiter.active_for_ip(v6a), 2);
+        assert!(matches!(
+            limiter.try_acquire(v6b),
+            Err(NetworkingError::ConnectionLimitExceeded { .. })
+        ));
         Ok(())
+    }
+
+    #[test]
+    fn tls_config_rejects_invalid_pem_files() {
+        let base = std::env::temp_dir().join(format!("meghaduta_badpem_{}", std::process::id()));
+        let cert = base.with_extension("crt");
+        let key = base.with_extension("key");
+        let _ = std::fs::write(&cert, "not a pem certificate");
+        let _ = std::fs::write(&key, "not a pem key");
+        assert!(TlsConfig::from_pem_files(&cert, &key).is_err());
+        let _ = std::fs::remove_file(&cert);
+        let _ = std::fs::remove_file(&key);
     }
 
     #[tokio::test]

@@ -203,7 +203,7 @@ flowchart LR
     P1["v0.1.0 MVP [DONE]\n27 crates, SMTP/IMAP/POP3,\nMaildir++, fail-closed auth,\nRFC 3464 DSNs"]
     P2["v0.2.0 [DONE]\nSQLite WAL v2 + reader pool,\nSHA-256 blob dedup, Tantivy,\nRingDkimVerifier + recursive SPF,\ncross-process IDLE & POP3 locks"]
     P3["v0.3.0 [DONE]\nOutbound TLS, DKIM Sign,\nPSL, ARC, Auth-Results"]
-    P4["v0.4.0\nFull IMAP4rev2, imaptest,\nSieve, LMTP, MUA Matrix"]
+    P4["v0.4.0 [DONE]\nFull IMAP4rev2, imaptest,\nSieve, LMTP, POP3 STLS/TOP"]
     P5["v0.5.0\nACME, DANE, MTA-STS,\nRate Limits, MFA/OIDC,\nseccomp/landlock, SBOM"]
     P6["v0.6.0\nPostgres, S3 + GC,\nDagScheduler, Hot Reload,\nBackup/Restore"]
     P7["v0.7.0\nWasm/Sidecar Plugins,\nOTel/Prometheus,\nDoctor CLI, Quotas"]
@@ -244,6 +244,21 @@ flowchart LR
 | Handbook Chapter 16, Lab 7, and ADR-018 | **Done** |
 | Live external deliverability test (Gmail/Outlook/Fastmail/`mail-tester.com` with SPF+DKIM+DMARC+TLS 1.3) | **Manual (requires public domain + DNS + Port 25)** |
 
+### `v0.4.0` Exit Criteria Checklist
+
+| Criterion | Status |
+| :--- | :---: |
+| IMAP4rev2 folder & message mutations (`CREATE`, `DELETE`, `RENAME`, `SUBSCRIBE`, `LIST` wildcards, `STATUS`, `APPEND`, `COPY`, `MOVE`, `UID EXPUNGE`) | **Done** |
+| Recursive `MimeTree`-backed `BODYSTRUCTURE`, `ENVELOPE`, `INTERNALDATE`, and section fetches (`BODY[1.2]`, `HEADER.FIELDS`) | **Done** |
+| Full boolean `SEARCH` AST (`AND`, `OR`, `NOT`, parentheses, `HEADER`, flags, `UID`, `MODSEQ`) | **Done** |
+| `NAMESPACE` (RFC 2342), `SPECIAL-USE` (RFC 6154), `CONDSTORE`/`QRESYNC` (`MODSEQ`, `HIGHESTMODSEQ`, `VANISHED`) | **Done** |
+| POP3 `STLS` (RFC 2595), `TOP` (RFC 1939), and plaintext `USER`/`PASS` refusal | **Done** |
+| Sandboxed Sieve (RFC 5228) & Vacation loop guards (RFC 5230) wired into `worker` | **Done** |
+| Optional LMTP (RFC 2033) server session with per-recipient status replies | **Done** |
+| Handbook Chapter 17, Lab 8, and ADR-019 | **Done** |
+| Live Dovecot `imaptest` (`clients=2 secs=10`, 0 errors / 336 cmds) & `mutt` IMAPS (`rc=0`) | **Done (Docker)** |
+| GUI MUA matrix (Thunderbird, Apple Mail, K-9 Mail) | **Manual (Lab 8)** |
+
 ---
 
 ## 15.5 Production-Readiness Roadmap (`v0.3.0` to `v1.0.0`)
@@ -265,4 +280,4 @@ Each release pairs hard engineering & security gates with matching educational t
 
 ## Where We Go Next
 
-Reading builds intuition; running commands and breaking things on localhost builds mastery. Continue to **[Chapter 16 - Outbound Trust, DKIM Signing, PSL & ARC](ch16_outbound_trust_dkim_signing_and_arc.md)** for the `v0.3.0` outbound deliverability and federation-auth stack, then explore the **7 Hands-On Labs** starting at **[Lab 1 - Raw SMTP & Framing](../../labs/lab_01_raw_smtp_and_framing.md)**.
+Reading builds intuition; running commands and breaking things on localhost builds mastery. Continue to **[Chapter 16 - Outbound Trust, DKIM Signing, PSL & ARC](ch16_outbound_trust_dkim_signing_and_arc.md)** for the `v0.3.0` outbound deliverability and federation-auth stack, then explore the **8 Hands-On Labs** starting at **[Lab 1 - Raw SMTP & Framing](../../labs/lab_01_raw_smtp_and_framing.md)**.

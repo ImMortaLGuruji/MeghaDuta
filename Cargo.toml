@@ -40,9 +40,9 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.90"
 license = "Apache-2.0"
 publish = false
 
@@ -79,6 +79,7 @@ memchr = { version = "2", default-features = false, features = ["std"] }
 
 # Security & cryptography
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1", default-features = false, features = ["std"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 secrecy = { version = "0.10", default-features = false, features = ["serde"] }
 zeroize = { version = "1", default-features = false, features = ["derive", "alloc"] }
@@ -131,5 +132,5 @@ meghaduta-pop3 = { path = "protocols/meghaduta-pop3" }
 # Internal workspace crates - Layer 5: Infrastructure Adapters
 meghaduta-storage-maildir = { path = "infrastructure/meghaduta-storage-maildir" }
 meghaduta-storage-sqlite = { path = "infrastructure/meghaduta-storage-sqlite" }
-# meghaduta-storage-postgres = { path = "infrastructure/meghaduta-storage-postgres" } # Planned Phase 3 (v0.3.0+)
+# meghaduta-storage-postgres = { path = "infrastructure/meghaduta-storage-postgres" } # Planned v0.6.0
 meghaduta-dns-hickory = { path = "infrastructure/meghaduta-dns-hickory" }

@@ -188,8 +188,10 @@ impl DkimSigner {
         let key_bytes = self.pkcs8_der.expose_secret();
         let pub_b64 = match self.algorithm {
             DkimAlgorithm::Ed25519Sha256 => {
-                let kp =
-                    Ed25519KeyPair::from_pkcs8(key_bytes).map_err(|_| DomainError::Storage {
+                // Support both PKCS#8 v2 (with embedded public key) and OpenSSL's RFC 8410 v1.
+                let kp = Ed25519KeyPair::from_pkcs8(key_bytes)
+                    .or_else(|_| Ed25519KeyPair::from_pkcs8_maybe_unchecked(key_bytes))
+                    .map_err(|_| DomainError::Storage {
                         retryable: false,
                         message: "dkim-keygen: invalid Ed25519 PKCS#8 key".to_string(),
                     })?;
@@ -293,10 +295,12 @@ pub fn sign_and_prepend_all(
 pub(crate) fn validate_pkcs8_key(algorithm: DkimAlgorithm, der: &[u8]) -> Result<(), DomainError> {
     match algorithm {
         DkimAlgorithm::Ed25519Sha256 => {
-            Ed25519KeyPair::from_pkcs8(der).map_err(|_| DomainError::Storage {
-                retryable: false,
-                message: "dkim-key: invalid Ed25519 PKCS#8 private key".to_string(),
-            })?;
+            Ed25519KeyPair::from_pkcs8(der)
+                .or_else(|_| Ed25519KeyPair::from_pkcs8_maybe_unchecked(der))
+                .map_err(|_| DomainError::Storage {
+                    retryable: false,
+                    message: "dkim-key: invalid Ed25519 PKCS#8 private key".to_string(),
+                })?;
         }
         DkimAlgorithm::RsaSha256 => {
             RsaKeyPair::from_pkcs8(der).map_err(|_| DomainError::Storage {
@@ -316,10 +320,12 @@ pub(crate) fn sign_bytes(
 ) -> Result<Vec<u8>, DomainError> {
     match algorithm {
         DkimAlgorithm::Ed25519Sha256 => {
-            let kp = Ed25519KeyPair::from_pkcs8(pkcs8_der).map_err(|_| DomainError::Storage {
-                retryable: false,
-                message: "dkim-sign: invalid Ed25519 PKCS#8 key".to_string(),
-            })?;
+            let kp = Ed25519KeyPair::from_pkcs8(pkcs8_der)
+                .or_else(|_| Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8_der))
+                .map_err(|_| DomainError::Storage {
+                    retryable: false,
+                    message: "dkim-sign: invalid Ed25519 PKCS#8 key".to_string(),
+                })?;
             Ok(kp.sign(input).as_ref().to_vec())
         }
         DkimAlgorithm::RsaSha256 => {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use meghaduta_domain::{MailProcessor, MailRepository};
 use meghaduta_networking::{NetworkListener, NetworkingError};
-use meghaduta_security::AuthVerifier;
+use meghaduta_security::{AuthVerifier, LoginThrottle};
 
 use crate::session::{IngressNotifier, SmtpConfig, SmtpListenerMode, SmtpSession};
 use crate::SmtpError;
@@ -16,9 +16,17 @@ pub struct SmtpServer {
     auth_verifier: Option<Arc<dyn AuthVerifier>>,
     inband_processors: Vec<Arc<dyn MailProcessor>>,
     notifier: Arc<dyn IngressNotifier>,
+    login_throttle: LoginThrottle,
 }
 
 impl SmtpServer {
+    /// Shares a failed-`AUTH` throttle between listeners.
+    #[must_use]
+    pub fn with_login_throttle(mut self, throttle: LoginThrottle) -> Self {
+        self.login_throttle = throttle;
+        self
+    }
+
     /// Creates a new [`SmtpServer`] with the supplied dependencies.
     #[must_use]
     pub fn new(
@@ -34,6 +42,7 @@ impl SmtpServer {
             auth_verifier,
             inband_processors,
             notifier,
+            login_throttle: LoginThrottle::default(),
         }
     }
 
@@ -51,6 +60,7 @@ impl SmtpServer {
                     let auth = self.auth_verifier.clone();
                     let procs = self.inband_processors.clone();
                     let notifier = Arc::clone(&self.notifier);
+                    let throttle = self.login_throttle.clone();
 
                     tokio::spawn(async move {
                         let _permit = permit;
@@ -71,7 +81,8 @@ impl SmtpServer {
                                         auth,
                                         procs,
                                         notifier,
-                                    );
+                                    )
+                                    .with_login_throttle(throttle);
                                     if let Err(err) = session.run(&mut tls_stream).await {
                                         tracing::debug!(peer = %peer, error = %err, "smtp implicit tls session ended");
                                     }
@@ -92,7 +103,8 @@ impl SmtpServer {
                             auth,
                             procs,
                             notifier,
-                        );
+                        )
+                        .with_login_throttle(throttle);
                         match session.run(&mut stream).await {
                             Ok(true) => {
                                 if let Some(tls) = tls_opt {

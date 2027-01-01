@@ -18,7 +18,7 @@ See `src/` for full rustdoc documentation and the companion guide: [Ch 14 - Rust
 
 ## Dependencies
 
-- **Runtime dependencies (from `Cargo.toml`):** `anyhow`, `async-trait`, `tokio`, `clap`, `tracing`, `meghaduta-config`, `meghaduta-lifecycle`, `meghaduta-scheduler`, `meghaduta-telemetry`, `meghaduta-domain`, `meghaduta-mime`, `meghaduta-queue`, `meghaduta-delivery`, `meghaduta-search`, `meghaduta-storage-maildir`, `meghaduta-storage-sqlite`, `meghaduta-dns-hickory`
+- **Runtime dependencies (from `Cargo.toml`):** `anyhow`, `async-trait`, `tokio`, `bytes`, `time`, `clap`, `tracing`, `meghaduta-config`, `meghaduta-lifecycle`, `meghaduta-scheduler`, `meghaduta-telemetry`, `meghaduta-domain`, `meghaduta-mime`, `meghaduta-queue`, `meghaduta-delivery`, `meghaduta-search`, `meghaduta-storage-maildir`, `meghaduta-storage-sqlite`, `meghaduta-dns-hickory`
 - **MUST NOT depend on:** library crates must never depend on `apps/*`
 
 ---

@@ -13,19 +13,22 @@ use async_trait::async_trait;
 use clap::Parser;
 use meghaduta_config::{load_config, ServerConfig};
 use meghaduta_delivery::{
-    DeliveryPlanner, DeliveryService, DsnGenerator, OutboundRelayEngine, OutboundTlsPolicy,
+    DeliveryPlanner, DeliveryService, DsnGenerator, LocalDelivery, LocalDeliveryError,
+    OutboundRelayEngine, OutboundTlsPolicy,
 };
 use meghaduta_dns_hickory::HickoryDnsResolver;
 use meghaduta_domain::{
-    AttachmentBlobRef, BlobStore, Delivery, DeliveryRepository, DkimAlgorithm, DkimSigner,
-    DnsResolver, FlagSet, FolderId, Hostname, Mail, MailMetadata, MailRepository,
-    MailboxRepository, MetadataRepository, RetryPolicy,
+    parse_sieve, AttachmentBlobRef, BlobStore, Delivery, DeliveryRepository, DkimAlgorithm,
+    DkimSigner, DnsResolver, EmailAddress, Envelope, FlagSet, FolderId, ForwardPath, Hostname,
+    Mail, MailMetadata, MailRepository, MailboxRepository, Message, MetadataRepository,
+    RetryPolicy, ReversePath, VacationTracker,
 };
 use meghaduta_lifecycle::{LifecycleError, LifecycleSupervisor, ManagedService, ServiceState};
 use meghaduta_mime::{ContentType, MimeParser, MimePart, PartBody};
 use meghaduta_queue::{QueueService, QueueStorage};
 use meghaduta_scheduler::{SchedulableTask, SchedulerError, SequentialExecutor};
 use meghaduta_search::{extract_search_document, CommitPolicy, SearchIndex, TantivySearchIndex};
+use meghaduta_security::{AuthVerifier, FileAuthVerifier};
 use meghaduta_storage_maildir::{
     FilesystemBlobStore, FilesystemDeliveryRepository, FilesystemQueueStorage,
     MaildirMailRepository, MaildirMailboxRepository, MaildirMetadataRepository,
@@ -207,9 +210,14 @@ impl SchedulableTask<Mail, &'static str> for MetadataPersistTask {
 struct RouteRecipientsTask {
     local_host: Hostname,
     local_domains: Vec<String>,
+    maildir_root: PathBuf,
+    mail_repo: Arc<dyn MailRepository>,
     mailbox_repo: Arc<dyn MailboxRepository>,
     delivery_repo: Arc<dyn DeliveryRepository>,
+    dsn_generator: Arc<DsnGenerator>,
     search_index: Option<Arc<dyn SearchIndex>>,
+    vacation_tracker: Arc<VacationTracker>,
+    vacation_log: std::path::PathBuf,
 }
 
 impl RouteRecipientsTask {
@@ -236,24 +244,203 @@ impl SchedulableTask<Mail, &'static str> for RouteRecipientsTask {
         for rcpt in &mail.envelope.forward_paths {
             let addr = rcpt.address();
             if self.is_local_domain(addr.domain()) {
-                let msg_ref = self
-                    .mailbox_repo
-                    .append_reference(addr.local_part(), &inbox, mail.id, FlagSet::new())
-                    .await
-                    .map_err(|err| SchedulerError::TaskFailed {
-                        task: self.id().to_string(),
-                        reason: err.to_string(),
-                    })?;
-                if let Some(ref idx) = self.search_index {
-                    let doc =
-                        extract_search_document(addr.local_part(), &inbox, msg_ref.uid.get(), mail);
-                    if let Err(err) = idx.index_document(&doc).await {
-                        tracing::warn!(
-                            mail_id = %mail.id,
-                            user = %addr.local_part(),
-                            error = %err,
-                            "search index update failed (canonical delivery succeeded)"
-                        );
+                let user = addr.local_part().to_ascii_lowercase();
+                let mut target_folders = vec![inbox.clone()];
+                let mut skip_delivery = false;
+                let sieve_path = self
+                    .maildir_root
+                    .join("users")
+                    .join(&user)
+                    .join("default.sieve");
+                if let Ok(script_src) = tokio::fs::read_to_string(&sieve_path).await {
+                    match parse_sieve(&script_src) {
+                        Ok(script) => {
+                            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                            let eval =
+                                script.evaluate(mail, &user, Some(&self.vacation_tracker), now);
+                            if let Some(reject_reason) = eval.reject {
+                                skip_delivery = true;
+                                target_folders.clear();
+                                if let ReversePath::Address(ref orig_sender) =
+                                    mail.envelope.reverse_path
+                                {
+                                    let failed_dlv = Delivery::new(
+                                        mail.id,
+                                        addr.clone(),
+                                        RetryPolicy::default(),
+                                    );
+                                    let dsn_mail = self
+                                        .dsn_generator
+                                        .build_dsn(
+                                            orig_sender,
+                                            &failed_dlv,
+                                            &format!("5.7.1 Rejected by Sieve: {reject_reason}"),
+                                        )
+                                        .map_err(|err| SchedulerError::TaskFailed {
+                                            task: self.id().to_string(),
+                                            reason: format!(
+                                                "failed to build Sieve reject DSN: {err}"
+                                            ),
+                                        })?;
+                                    self.mail_repo.store(&dsn_mail).await.map_err(|err| {
+                                        SchedulerError::TaskFailed {
+                                            task: self.id().to_string(),
+                                            reason: format!(
+                                                "failed to store Sieve reject DSN: {err}"
+                                            ),
+                                        }
+                                    })?;
+                                    let dsn_dlv = Delivery::new(
+                                        dsn_mail.id,
+                                        orig_sender.clone(),
+                                        RetryPolicy::default(),
+                                    );
+                                    self.delivery_repo.save(&dsn_dlv).await.map_err(|err| {
+                                        SchedulerError::TaskFailed {
+                                            task: self.id().to_string(),
+                                            reason: format!(
+                                                "failed to enqueue Sieve reject DSN: {err}"
+                                            ),
+                                        }
+                                    })?;
+                                } else {
+                                    tracing::warn!(
+                                        user = %user,
+                                        mail_id = %mail.id,
+                                        "Sieve reject suppressed bounce for null sender"
+                                    );
+                                }
+                            } else if eval.discard {
+                                skip_delivery = true;
+                                target_folders.clear();
+                            } else {
+                                target_folders.clear();
+                                if eval.keep {
+                                    target_folders.push(inbox.clone());
+                                }
+                                for name in eval.file_into {
+                                    if let Ok(fid) = FolderId::parse(&name) {
+                                        if !target_folders.contains(&fid) {
+                                            target_folders.push(fid);
+                                        }
+                                    }
+                                }
+                            }
+                            for redir in eval.redirects {
+                                let redir_addr = EmailAddress::parse(&redir).map_err(|err| {
+                                    SchedulerError::TaskFailed {
+                                        task: self.id().to_string(),
+                                        reason: format!("invalid Sieve redirect '{redir}': {err}"),
+                                    }
+                                })?;
+                                let dlv =
+                                    Delivery::new(mail.id, redir_addr, RetryPolicy::default());
+                                self.delivery_repo.save(&dlv).await.map_err(|err| {
+                                    SchedulerError::TaskFailed {
+                                        task: self.id().to_string(),
+                                        reason: format!(
+                                            "failed to enqueue Sieve redirect to '{redir}': {err}"
+                                        ),
+                                    }
+                                })?;
+                            }
+                            if let Some((reply_to, subject, body, _days)) = eval.vacation_reply {
+                                let reply_addr = EmailAddress::parse(&reply_to).map_err(|err| {
+                                    SchedulerError::TaskFailed {
+                                        task: self.id().to_string(),
+                                        reason: format!(
+                                            "invalid vacation recipient '{reply_to}': {err}"
+                                        ),
+                                    }
+                                })?;
+                                let from_domain = self
+                                    .local_domains
+                                    .first()
+                                    .map_or_else(|| self.local_host.as_str(), String::as_str);
+                                let subject = subject.replace(['\r', '\n'], " ");
+                                let date = time::OffsetDateTime::now_utc()
+                                    .format(&time::format_description::well_known::Rfc2822)
+                                    .unwrap_or_default();
+                                let message_id = meghaduta_domain::MailId::new();
+                                let raw_reply = format!(
+                                    "Date: {date}\r\n\
+                                     Message-ID: <{message_id}@{from_domain}>\r\n\
+                                     From: {user}@{from_domain}\r\n\
+                                     To: {reply_addr}\r\n\
+                                     Subject: {subject}\r\n\
+                                     Auto-Submitted: auto-replied\r\n\
+                                     Precedence: bulk\r\n\
+                                     Content-Type: text/plain; charset=utf-8\r\n\r\n\
+                                     {body}\r\n"
+                                );
+                                let env = Envelope::new(
+                                    ReversePath::Null,
+                                    vec![ForwardPath::new(reply_addr.clone())],
+                                    self.local_host.clone(),
+                                    1,
+                                )
+                                .map_err(|err| {
+                                    SchedulerError::TaskFailed {
+                                        task: self.id().to_string(),
+                                        reason: format!("failed to build vacation envelope: {err}"),
+                                    }
+                                })?;
+                                let reply_mail = Mail::new(
+                                    env,
+                                    Message::from_bytes(bytes::Bytes::from(raw_reply)),
+                                );
+                                self.mail_repo.store(&reply_mail).await.map_err(|err| {
+                                    SchedulerError::TaskFailed {
+                                        task: self.id().to_string(),
+                                        reason: format!("failed to store vacation reply: {err}"),
+                                    }
+                                })?;
+                                let dlv = Delivery::new(
+                                    reply_mail.id,
+                                    reply_addr,
+                                    RetryPolicy::default(),
+                                );
+                                self.delivery_repo.save(&dlv).await.map_err(|err| {
+                                    SchedulerError::TaskFailed {
+                                        task: self.id().to_string(),
+                                        reason: format!("failed to enqueue vacation reply: {err}"),
+                                    }
+                                })?;
+                                if let Err(err) =
+                                    save_vacation_log(&self.vacation_log, &self.vacation_tracker)
+                                        .await
+                                {
+                                    tracing::warn!(error = %err, "failed to persist vacation history");
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(user = %user, error = %err, "invalid user default.sieve; falling back to INBOX");
+                        }
+                    }
+                }
+                if skip_delivery {
+                    continue;
+                }
+                for folder in target_folders {
+                    let msg_ref = self
+                        .mailbox_repo
+                        .append_reference(&user, &folder, mail.id, FlagSet::new())
+                        .await
+                        .map_err(|err| SchedulerError::TaskFailed {
+                            task: self.id().to_string(),
+                            reason: err.to_string(),
+                        })?;
+                    if let Some(ref idx) = self.search_index {
+                        let doc = extract_search_document(&user, &folder, msg_ref.uid.get(), mail);
+                        if let Err(err) = idx.index_document(&doc).await {
+                            tracing::warn!(
+                                mail_id = %mail.id,
+                                user = %user,
+                                error = %err,
+                                "search index update failed (canonical delivery succeeded)"
+                            );
+                        }
                     }
                 }
             } else {
@@ -268,6 +455,145 @@ impl SchedulableTask<Mail, &'static str> for RouteRecipientsTask {
             }
         }
         Ok("routed")
+    }
+}
+
+/// Reads the persisted vacation history (`owner<TAB>sender<TAB>unix_seconds` per line).
+fn load_vacation_log(path: &std::path::Path) -> VacationTracker {
+    let tracker = VacationTracker::new();
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    tracker.restore(text.lines().filter_map(|line| {
+        let mut parts = line.split('\t');
+        Some((
+            parts.next()?.to_string(),
+            parts.next()?.to_string(),
+            parts.next()?.parse().ok()?,
+        ))
+    }));
+    tracker
+}
+
+/// Atomically rewrites the vacation history with owner-only permissions.
+async fn save_vacation_log(
+    path: &std::path::Path,
+    tracker: &VacationTracker,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let text: String = tracker
+        .snapshot()
+        .iter()
+        .map(|(owner, sender, at)| format!("{owner}\t{sender}\t{at}\n"))
+        .collect();
+    let tmp = path.with_extension("tmp");
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&tmp).await?;
+    file.write_all(text.as_bytes()).await?;
+    file.sync_all().await?;
+    tokio::fs::rename(&tmp, path).await
+}
+
+/// Feeds redirects, vacation replies and DSNs for local recipients back into the queue.
+struct LocalReinjector {
+    local_domains: Vec<String>,
+    local_host: Hostname,
+    mail_repo: Arc<dyn MailRepository>,
+    queue: Arc<QueueService>,
+    users: Option<Arc<dyn AuthVerifier>>,
+}
+
+/// RFC 5321 6.3 recommends a threshold of at least 100 `Received` headers.
+const MAX_HOPS: usize = 100;
+
+/// Returns the message with a `Delivered-To` trace header, or `None` if it has looped.
+fn mark_delivered_to(raw: &[u8], recipient: &str) -> Option<Vec<u8>> {
+    let marker = format!("delivered-to: {recipient}").to_ascii_lowercase();
+    let mut hops = 0usize;
+    for line in raw.split(|b| *b == b'\n') {
+        let line = String::from_utf8_lossy(line)
+            .trim_end()
+            .to_ascii_lowercase();
+        if line.is_empty() {
+            break;
+        }
+        if line == marker {
+            return None;
+        }
+        hops += usize::from(line.starts_with("received:"));
+    }
+    if hops >= MAX_HOPS {
+        return None;
+    }
+    let mut out = format!("Delivered-To: {recipient}\r\n").into_bytes();
+    out.extend_from_slice(raw);
+    Some(out)
+}
+
+#[async_trait]
+impl LocalDelivery for LocalReinjector {
+    fn handles(&self, domain: &str) -> bool {
+        self.local_domains
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(domain))
+            || domain.eq_ignore_ascii_case(self.local_host.as_str())
+    }
+
+    async fn deliver(
+        &self,
+        mail: &Mail,
+        recipient: &EmailAddress,
+    ) -> Result<(), LocalDeliveryError> {
+        let user = recipient.local_part();
+        if !user.eq_ignore_ascii_case("postmaster")
+            && self.users.as_ref().is_some_and(|u| !u.user_exists(user))
+        {
+            return Err(LocalDeliveryError::Permanent(
+                "550 5.1.1 User unknown".to_string(),
+            ));
+        }
+        let address = format!("{user}@{}", recipient.domain()).to_ascii_lowercase();
+        let Some(raw) = mark_delivered_to(mail.message.as_slice(), &address) else {
+            return Err(LocalDeliveryError::Permanent(
+                "554 5.4.6 Mail loop detected".to_string(),
+            ));
+        };
+        let transient = |e: String| LocalDeliveryError::Transient(e);
+        let envelope = Envelope::new(
+            mail.envelope.reverse_path.clone(),
+            vec![ForwardPath::new(recipient.clone())],
+            self.local_host.clone(),
+            1,
+        )
+        .map_err(|e| transient(e.to_string()))?;
+        let copy = Mail::new(envelope, Message::from_bytes(bytes::Bytes::from(raw)));
+        self.mail_repo
+            .store(&copy)
+            .await
+            .map_err(|e| transient(e.to_string()))?;
+        self.queue
+            .enqueue_mail(copy.id, 1, 5)
+            .await
+            .map_err(|e| transient(e.to_string()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::{mark_delivered_to, MAX_HOPS};
+
+    #[test]
+    fn second_delivery_to_same_address_is_a_loop() {
+        let once = mark_delivered_to(b"Subject: x\r\n\r\nbody", "a@test.local");
+        assert!(once.is_some_and(|m| mark_delivered_to(&m, "a@test.local").is_none()));
+    }
+
+    #[test]
+    fn hop_limit_is_enforced() {
+        let raw = "Received: x\r\n".repeat(MAX_HOPS) + "\r\n";
+        assert!(mark_delivered_to(raw.as_bytes(), "a@test.local").is_none());
     }
 }
 
@@ -363,12 +689,17 @@ async fn main() -> anyhow::Result<()> {
     } else {
         (None, None)
     };
-    let queue_svc = QueueService::new(queue_storage);
+    let queue_svc = Arc::new(QueueService::new(queue_storage));
     let dns: Arc<dyn DnsResolver> = Arc::new(
         HickoryDnsResolver::try_new(meghaduta_dns_hickory::DEFAULT_DNS_TIMEOUT)
             .context("failed to initialize DNS resolver")?,
     );
 
+    let dsn_generator = Arc::new(
+        DsnGenerator::new(local_host.clone()).context("failed to initialize DSN generator")?,
+    );
+
+    let vacation_log = cfg.storage.spool_dir.join("vacation.log");
     let mut pipeline: SequentialExecutor<Mail, &'static str> = SequentialExecutor::new();
     pipeline.register(Arc::new(MimeParseTask {
         parser: MimeParser::new(),
@@ -381,9 +712,14 @@ async fn main() -> anyhow::Result<()> {
     pipeline.register(Arc::new(RouteRecipientsTask {
         local_host: local_host.clone(),
         local_domains: cfg.server.local_domains.clone(),
+        maildir_root: cfg.storage.maildir_root.clone(),
+        mail_repo: Arc::clone(&mail_repo),
         mailbox_repo: Arc::clone(&mailbox_repo),
         delivery_repo: Arc::clone(&delivery_repo),
+        dsn_generator: Arc::clone(&dsn_generator),
         search_index: search_index.clone(),
+        vacation_tracker: Arc::new(load_vacation_log(&vacation_log)),
+        vacation_log,
     }))?;
     let _waves = pipeline
         .compile_waves()
@@ -419,14 +755,29 @@ async fn main() -> anyhow::Result<()> {
             require_tls: cfg.outbound.require_tls,
             require_tls_domains: cfg.outbound.require_tls_domains.clone(),
         });
+    let delivery_host = local_host.clone();
+    let users: Option<Arc<dyn AuthVerifier>> = match cfg.security.users_path {
+        Some(ref path) => Some(Arc::new(
+            FileAuthVerifier::load(path, meghaduta_security::CryptoPolicy::default())
+                .context("failed to load users file")?,
+        )),
+        None => None,
+    };
     let delivery_svc = DeliveryService::new(
         Arc::clone(&delivery_repo),
         Arc::clone(&mail_repo),
-        DeliveryPlanner::new(dns, local_host.clone(), 25),
+        DeliveryPlanner::new(dns, local_host, 25),
         relay,
-        DsnGenerator::new(local_host).context("failed to initialize DSN generator")?,
+        (*dsn_generator).clone(),
     )
-    .with_dkim_signers(dkim_signers);
+    .with_dkim_signers(dkim_signers)
+    .with_local_delivery(Arc::new(LocalReinjector {
+        local_domains: cfg.server.local_domains.clone(),
+        local_host: delivery_host,
+        mail_repo: Arc::clone(&mail_repo),
+        queue: Arc::clone(&queue_svc),
+        users,
+    }));
 
     let mut supervisor = LifecycleSupervisor::new();
     supervisor.register(Arc::new(WorkerRuntimeService::new()))?;
@@ -434,6 +785,8 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!(batch_size = cli.batch_size, "worker loop started");
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
     loop {
         tokio::select! {
             _ = ticker.tick() => {
@@ -448,7 +801,17 @@ async fn main() -> anyhow::Result<()> {
                             let _ = queue_svc.ack_complete(&job.job_id, "worker-1").await;
                         }
                         Err(err) => {
-                            tracing::warn!(job_id = %job.job_id, error = %err, "job processing failed; rescheduling");
+                            if job.attempts >= job.max_attempts {
+                                tracing::error!(
+                                    job_id = %job.job_id,
+                                    mail_id = %job.mail_id,
+                                    attempts = job.attempts,
+                                    error = %err,
+                                    "CRITICAL: job moved to dead-letter queue; operator intervention required"
+                                );
+                            } else {
+                                tracing::warn!(job_id = %job.job_id, error = %err, "job processing failed; rescheduling");
+                            }
                             let _ = queue_svc.reschedule(
                                 &job.job_id,
                                 "worker-1",
@@ -462,7 +825,7 @@ async fn main() -> anyhow::Result<()> {
                     tracing::warn!(error = %err, "delivery batch error");
                 }
             }
-            _ = tokio::signal::ctrl_c() => {
+            _ = &mut shutdown => {
                 tracing::info!("worker shutting down on signal");
                 break;
             }
@@ -477,6 +840,29 @@ async fn main() -> anyhow::Result<()> {
     }
     supervisor.stop_all().await?;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        match sigterm.as_mut() {
+            Some(term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            None => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 #[cfg(test)]

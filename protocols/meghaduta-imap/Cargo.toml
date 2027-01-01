@@ -20,6 +20,7 @@ time = { workspace = true }
 meghaduta-domain = { workspace = true }
 meghaduta-events = { workspace = true }
 meghaduta-mailbox = { workspace = true }
+meghaduta-mime = { workspace = true }
 meghaduta-networking = { workspace = true }
 meghaduta-search = { workspace = true }
 meghaduta-security = { workspace = true }

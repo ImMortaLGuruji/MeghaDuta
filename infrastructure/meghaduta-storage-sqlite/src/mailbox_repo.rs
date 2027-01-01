@@ -9,7 +9,7 @@ use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use time::OffsetDateTime;
 
 use crate::db::{
-    format_rfc3339, parse_rfc3339, validate_user_segment, SqliteDatabase, SqliteStorageError,
+    canonicalize_user, format_rfc3339, parse_rfc3339, SqliteDatabase, SqliteStorageError,
 };
 
 /// Lightweight snapshot of a folder's state for cross-process `IDLE` change detection.
@@ -42,8 +42,7 @@ impl SqliteMailboxRepository {
     ///
     /// Returns [`DomainError`] if validation or querying fails.
     pub async fn list_folders(&self, user: &str) -> Result<Vec<FolderId>, DomainError> {
-        validate_user_segment(user)?;
-        let user_owned = user.to_string();
+        let user_owned = canonicalize_user(user)?;
         let folders = self
             .db
             .read(move |conn| {
@@ -73,8 +72,7 @@ impl SqliteMailboxRepository {
         user: &str,
         folder: &FolderId,
     ) -> Result<FolderWatermark, DomainError> {
-        validate_user_segment(user)?;
-        let user_owned = user.to_string();
+        let user_owned = canonicalize_user(user)?;
         let folder_owned = folder.as_str().to_string();
         let watermark = self
             .db
@@ -102,6 +100,98 @@ impl SqliteMailboxRepository {
             .await?;
         Ok(watermark)
     }
+
+    /// Migrates any mixed-case `user` rows in `folders`, `message_references`, and `pop3_locks`
+    /// to lowercase canonical usernames without losing messages or colliding on UIDs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError`] if database querying or updating fails.
+    pub async fn migrate_uppercase_users(&self) -> Result<usize, DomainError> {
+        let migrated = self
+            .db
+            .write(|conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let mut rows: Vec<(String, String, u32)> = Vec::new();
+                {
+                    let mut stmt = tx.prepare(
+                        "SELECT user, folder, uid_validity FROM folders WHERE user != LOWER(user)",
+                    )?;
+                    let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                    for r in mapped {
+                        rows.push(r?);
+                    }
+                }
+                let mut count = 0usize;
+                for (old_user, folder, _uv) in rows {
+                    let new_user = old_user.to_ascii_lowercase();
+                    let folder_id = FolderId::parse(&folder)
+                        .map_err(|err| SqliteStorageError::CorruptData(err.to_string()))?;
+                    let (_, mut next_uid) = ensure_folder_tx(&tx, &new_user, &folder_id)?;
+                    let mut refs: Vec<(u32, String, String, String, String)> = Vec::new();
+                    {
+                        let mut stmt = tx.prepare(
+                            "SELECT uid, mail_id, flags_json, labels_json, received_at
+                             FROM message_references
+                             WHERE user = ?1 AND folder = ?2 ORDER BY uid ASC",
+                        )?;
+                        let mapped = stmt.query_map(params![old_user, folder], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                        })?;
+                        for r in mapped {
+                            refs.push(r?);
+                        }
+                    }
+                    for (_old_uid, mail_id, flags_json, labels_json, received_at) in refs {
+                        let exists: i64 = tx.query_row(
+                            "SELECT COUNT(*) FROM message_references
+                             WHERE user = ?1 AND folder = ?2 AND mail_id = ?3",
+                            params![new_user, folder, mail_id],
+                            |r| r.get(0),
+                        )?;
+                        if exists == 0 {
+                            tx.execute(
+                                "INSERT INTO message_references
+                                    (user, folder, uid, mail_id, flags_json, labels_json, received_at)
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                params![
+                                    new_user,
+                                    folder,
+                                    next_uid.get(),
+                                    mail_id,
+                                    flags_json,
+                                    labels_json,
+                                    received_at
+                                ],
+                            )?;
+                            next_uid = next_uid.next().ok_or_else(|| {
+                                SqliteStorageError::CorruptData(
+                                    "IMAP UID space exhausted (u32::MAX)".to_string(),
+                                )
+                            })?;
+                            count += 1;
+                        }
+                    }
+                    tx.execute(
+                        "UPDATE folders SET next_uid = ?1 WHERE user = ?2 AND folder = ?3",
+                        params![next_uid.get(), new_user, folder],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM message_references WHERE user = ?1 AND folder = ?2",
+                        params![old_user, folder],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM folders WHERE user = ?1 AND folder = ?2",
+                        params![old_user, folder],
+                    )?;
+                }
+                tx.execute("DELETE FROM pop3_locks WHERE user != LOWER(user)", [])?;
+                tx.commit()?;
+                Ok(count)
+            })
+            .await?;
+        Ok(migrated)
+    }
 }
 
 fn ensure_folder_tx(
@@ -126,53 +216,56 @@ fn ensure_folder_tx(
     Ok((uid_validity, next_uid))
 }
 
-#[async_trait]
-impl MailboxRepository for SqliteMailboxRepository {
-    async fn ensure_folder(
-        &self,
-        user: &str,
-        folder: &FolderId,
-    ) -> Result<FolderInfo, DomainError> {
-        validate_user_segment(user)?;
-        let user_owned = user.to_string();
-        let folder_owned = folder.clone();
-        let info = self
-            .db
-            .write(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let (uid_validity, next_uid) = ensure_folder_tx(&tx, &user_owned, &folder_owned)?;
-                let count: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM message_references WHERE user = ?1 AND folder = ?2",
-                    params![user_owned, folder_owned.as_str()],
-                    |row| row.get(0),
-                )?;
-                tx.commit()?;
-                Ok(FolderInfo {
-                    id: folder_owned,
-                    uid_validity,
-                    next_uid,
-                    message_count: usize::try_from(count).unwrap_or(0),
-                })
-            })
-            .await?;
-        Ok(info)
-    }
-
-    async fn append_reference(
+impl SqliteMailboxRepository {
+    async fn add_reference(
         &self,
         user: &str,
         folder: &FolderId,
         mail_id: MailId,
         flags: FlagSet,
+        dedupe: bool,
     ) -> Result<MessageReference, DomainError> {
-        validate_user_segment(user)?;
-        let user_owned = user.to_string();
+        let user_owned = canonicalize_user(user)?;
         let folder_owned = folder.clone();
         let reference = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let (_, assigned_uid) = ensure_folder_tx(&tx, &user_owned, &folder_owned)?;
+
+                // Idempotent retry protection: return existing reference for duplicate (user, folder, mail_id).
+                let existing: Option<(u32, String, String, String)> = tx
+                    .query_row(
+                        "SELECT uid, flags_json, labels_json, received_at
+                         FROM message_references
+                         WHERE user = ?1 AND folder = ?2 AND mail_id = ?3
+                         ORDER BY uid ASC LIMIT 1",
+                        params![user_owned, folder_owned.as_str(), mail_id.to_string()],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )
+                    .optional()?;
+                if let Some((uid_raw, flags_json, labels_json, received_raw)) =
+                    existing.filter(|_| dedupe)
+                {
+                    let uid = Uid::new(uid_raw).ok_or_else(|| {
+                        SqliteStorageError::CorruptData(format!("invalid uid {uid_raw}"))
+                    })?;
+                    let existing_flags: FlagSet = serde_json::from_str(&flags_json)
+                        .map_err(|err| SqliteStorageError::CorruptData(err.to_string()))?;
+                    let labels: Vec<String> = serde_json::from_str(&labels_json)
+                        .map_err(|err| SqliteStorageError::CorruptData(err.to_string()))?;
+                    let received_at = parse_rfc3339(&received_raw)?;
+                    tx.commit()?;
+                    return Ok(MessageReference {
+                        mail_id,
+                        uid,
+                        folder: folder_owned,
+                        flags: existing_flags,
+                        labels,
+                        received_at,
+                    });
+                }
+
                 let next_uid = assigned_uid.next().ok_or_else(|| {
                     SqliteStorageError::CorruptData(
                         "IMAP UID space exhausted (u32::MAX)".to_string(),
@@ -219,14 +312,66 @@ impl MailboxRepository for SqliteMailboxRepository {
             .await?;
         Ok(reference)
     }
+}
+
+#[async_trait]
+impl MailboxRepository for SqliteMailboxRepository {
+    async fn ensure_folder(
+        &self,
+        user: &str,
+        folder: &FolderId,
+    ) -> Result<FolderInfo, DomainError> {
+        let user_owned = canonicalize_user(user)?;
+        let folder_owned = folder.clone();
+        let info = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (uid_validity, next_uid) = ensure_folder_tx(&tx, &user_owned, &folder_owned)?;
+                let count: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM message_references WHERE user = ?1 AND folder = ?2",
+                    params![user_owned, folder_owned.as_str()],
+                    |row| row.get(0),
+                )?;
+                tx.commit()?;
+                Ok(FolderInfo {
+                    id: folder_owned,
+                    uid_validity,
+                    next_uid,
+                    message_count: usize::try_from(count).unwrap_or(0),
+                })
+            })
+            .await?;
+        Ok(info)
+    }
+
+    async fn append_reference(
+        &self,
+        user: &str,
+        folder: &FolderId,
+        mail_id: MailId,
+        flags: FlagSet,
+    ) -> Result<MessageReference, DomainError> {
+        self.add_reference(user, folder, mail_id, flags, true).await
+    }
+
+    async fn insert_reference(
+        &self,
+        user: &str,
+        folder: &FolderId,
+        mail_id: MailId,
+        flags: FlagSet,
+    ) -> Result<MessageReference, DomainError> {
+        self.add_reference(user, folder, mail_id, flags, false)
+            .await
+    }
 
     async fn list_references(
         &self,
         user: &str,
         folder: &FolderId,
     ) -> Result<Vec<MessageReference>, DomainError> {
-        validate_user_segment(user)?;
-        let user_owned = user.to_string();
+        let user_owned = canonicalize_user(user)?;
         let folder_owned = folder.clone();
         let refs = self
             .db
@@ -282,8 +427,7 @@ impl MailboxRepository for SqliteMailboxRepository {
         uid: Uid,
         flags: FlagSet,
     ) -> Result<(), DomainError> {
-        validate_user_segment(user)?;
-        let user_owned = user.to_string();
+        let user_owned = canonicalize_user(user)?;
         let folder_owned = folder.as_str().to_string();
         self.db
             .write(move |conn| {
@@ -309,8 +453,7 @@ impl MailboxRepository for SqliteMailboxRepository {
     }
 
     async fn expunge(&self, user: &str, folder: &FolderId) -> Result<Vec<MailId>, DomainError> {
-        validate_user_segment(user)?;
-        let user_owned = user.to_string();
+        let user_owned = canonicalize_user(user)?;
         let folder_owned = folder.as_str().to_string();
         let expunged = self
             .db
@@ -354,6 +497,153 @@ impl MailboxRepository for SqliteMailboxRepository {
                 }
                 tx.commit()?;
                 Ok(expunged_ids)
+            })
+            .await?;
+        Ok(expunged)
+    }
+
+    async fn list_folders(&self, user: &str) -> Result<Vec<FolderId>, DomainError> {
+        SqliteMailboxRepository::list_folders(self, user).await
+    }
+
+    async fn delete_folder(&self, user: &str, folder: &FolderId) -> Result<(), DomainError> {
+        if folder.is_inbox() {
+            return Err(DomainError::Storage {
+                retryable: false,
+                message: "INBOX cannot be deleted".to_string(),
+            });
+        }
+        let user_owned = canonicalize_user(user)?;
+        let folder_owned = folder.as_str().to_string();
+        self.db
+            .write(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let changed = tx.execute(
+                    "DELETE FROM folders WHERE user = ?1 AND folder = ?2",
+                    params![user_owned, folder_owned],
+                )?;
+                if changed == 0 {
+                    return Err(SqliteStorageError::NotFound(format!(
+                        "folder {folder_owned} does not exist"
+                    )));
+                }
+                tx.execute(
+                    "DELETE FROM message_references WHERE user = ?1 AND folder = ?2",
+                    params![user_owned, folder_owned],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn rename_folder(
+        &self,
+        user: &str,
+        from: &FolderId,
+        to: &FolderId,
+    ) -> Result<(), DomainError> {
+        if from.is_inbox() || to.is_inbox() {
+            return Err(DomainError::Storage {
+                retryable: false,
+                message: "INBOX cannot be renamed or overwritten".to_string(),
+            });
+        }
+        let user_owned = canonicalize_user(user)?;
+        let from_owned = from.as_str().to_string();
+        let to_owned = to.as_str().to_string();
+        self.db
+            .write(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let exists: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM folders WHERE user = ?1 AND folder = ?2",
+                    params![user_owned, from_owned],
+                    |r| r.get(0),
+                )?;
+                if exists == 0 {
+                    return Err(SqliteStorageError::NotFound(format!(
+                        "folder {from_owned} does not exist"
+                    )));
+                }
+                let target_exists: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM folders WHERE user = ?1 AND folder = ?2",
+                    params![user_owned, to_owned],
+                    |r| r.get(0),
+                )?;
+                if target_exists > 0 {
+                    return Err(SqliteStorageError::CorruptData(format!(
+                        "target folder {to_owned} already exists"
+                    )));
+                }
+                tx.execute(
+                    "UPDATE folders SET folder = ?1 WHERE user = ?2 AND folder = ?3",
+                    params![to_owned, user_owned, from_owned],
+                )?;
+                tx.execute(
+                    "UPDATE message_references SET folder = ?1 WHERE user = ?2 AND folder = ?3",
+                    params![to_owned, user_owned, from_owned],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn expunge_uids(
+        &self,
+        user: &str,
+        folder: &FolderId,
+        uids: &[Uid],
+    ) -> Result<Vec<MailId>, DomainError> {
+        let user_owned = canonicalize_user(user)?;
+        let folder_owned = folder.as_str().to_string();
+        let uid_set: std::collections::HashSet<u32> = uids.iter().map(|u| u.get()).collect();
+        let expunged = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let mut to_delete = Vec::new();
+                {
+                    let mut stmt = tx.prepare(
+                        "SELECT uid, mail_id, flags_json
+                         FROM message_references
+                         WHERE user = ?1 AND folder = ?2
+                         ORDER BY uid ASC",
+                    )?;
+                    let rows = stmt.query_map(params![user_owned, folder_owned], |row| {
+                        Ok((
+                            row.get::<_, u32>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })?;
+                    for row in rows {
+                        let (uid_raw, mail_id_raw, flags_json) = row?;
+                        if !uid_set.contains(&uid_raw) {
+                            continue;
+                        }
+                        let flags: FlagSet = serde_json::from_str(&flags_json)
+                            .map_err(|err| SqliteStorageError::CorruptData(err.to_string()))?;
+                        if flags.contains(&Flag::Deleted) {
+                            let mail_id = MailId::parse(&mail_id_raw)
+                                .map_err(|err| SqliteStorageError::CorruptData(err.to_string()))?;
+                            to_delete.push((uid_raw, mail_id));
+                        }
+                    }
+                }
+                let mut ids = Vec::with_capacity(to_delete.len());
+                for (uid_raw, mail_id) in to_delete {
+                    tx.execute(
+                        "DELETE FROM message_references
+                         WHERE user = ?1 AND folder = ?2 AND uid = ?3",
+                        params![user_owned, folder_owned, uid_raw],
+                    )?;
+                    ids.push(mail_id);
+                }
+                tx.commit()?;
+                Ok(ids)
             })
             .await?;
         Ok(expunged)

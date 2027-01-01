@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "imapd"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1064,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1080,7 +1080,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-config"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "secrecy",
  "serde",
@@ -1091,7 +1091,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-delivery"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1111,7 +1111,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-dns-hickory"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "hickory-resolver",
@@ -1123,7 +1123,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-domain"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1143,7 +1143,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-events"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "thiserror",
@@ -1154,13 +1154,14 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-imap"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
  "meghaduta-domain",
  "meghaduta-events",
  "meghaduta-mailbox",
+ "meghaduta-mime",
  "meghaduta-networking",
  "meghaduta-search",
  "meghaduta-security",
@@ -1175,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-lifecycle"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "thiserror",
@@ -1184,7 +1185,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-mailbox"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "meghaduta-domain",
@@ -1193,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-mime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "meghaduta-domain",
@@ -1203,9 +1204,10 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-networking"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rustls",
+ "rustls-pki-types",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -1214,7 +1216,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-plugins"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -1222,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-pop3"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1241,7 +1243,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-queue"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "meghaduta-domain",
@@ -1253,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-scheduler"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "thiserror",
@@ -1262,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-search"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1276,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-security"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -1287,7 +1289,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-smtp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1296,6 +1298,7 @@ dependencies = [
  "meghaduta-security",
  "secrecy",
  "thiserror",
+ "time",
  "tokio",
  "tokio-rustls",
  "tokio-util",
@@ -1305,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-storage"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "meghaduta-domain",
@@ -1314,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-storage-maildir"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1330,15 +1333,14 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-storage-postgres"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
- "async-trait",
  "thiserror",
 ]
 
 [[package]]
 name = "meghaduta-storage-sqlite"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "meghaduta-domain",
@@ -1352,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "meghaduta-telemetry"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "thiserror",
  "tracing",
@@ -1546,7 +1548,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "pop3d"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2034,7 +2036,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "smtpd"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2847,10 +2849,11 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "worker"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "bytes",
  "clap",
  "meghaduta-config",
  "meghaduta-delivery",
@@ -2861,9 +2864,11 @@ dependencies = [
  "meghaduta-queue",
  "meghaduta-scheduler",
  "meghaduta-search",
+ "meghaduta-security",
  "meghaduta-storage-maildir",
  "meghaduta-storage-sqlite",
  "meghaduta-telemetry",
+ "time",
  "tokio",
  "tracing",
 ]

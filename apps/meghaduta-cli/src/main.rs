@@ -107,6 +107,15 @@ enum Commands {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+    /// Migrate mixed-case user directories and SQLite rows to canonical lowercase names.
+    MigrateUsers {
+        /// Maildir root directory.
+        #[arg(long)]
+        maildir_root: PathBuf,
+        /// Optional SQLite WAL database path.
+        #[arg(long)]
+        sqlite_path: Option<PathBuf>,
+    },
 }
 
 #[tokio::main]
@@ -194,7 +203,7 @@ async fn main() -> anyhow::Result<()> {
             query,
             limit,
         } => {
-            let index = TantivySearchIndex::open(&index_path).with_context(|| {
+            let index = TantivySearchIndex::open_read_only(&index_path).with_context(|| {
                 format!("failed to open search index at {}", index_path.display())
             })?;
             let folder_id = folder
@@ -219,6 +228,30 @@ async fn main() -> anyhow::Result<()> {
                 );
             }
             println!("{} hit(s)", hits.len());
+        }
+        Commands::MigrateUsers {
+            maildir_root,
+            sqlite_path,
+        } => {
+            let maildir_repo = MaildirMailboxRepository::new(maildir_root);
+            let dir_count = maildir_repo
+                .migrate_uppercase_users()
+                .await
+                .context("failed to migrate Maildir user directories")?;
+            let db_count = if let Some(db_path) = sqlite_path {
+                let db = SqliteDatabase::open(&db_path).with_context(|| {
+                    format!("failed to open SQLite database at {}", db_path.display())
+                })?;
+                let repo = SqliteMailboxRepository::new(db);
+                repo.migrate_uppercase_users()
+                    .await
+                    .context("failed to migrate SQLite user rows")?
+            } else {
+                0
+            };
+            println!(
+                "Migrated {dir_count} Maildir item(s) and {db_count} SQLite row(s) to lowercase"
+            );
         }
     }
     Ok(())

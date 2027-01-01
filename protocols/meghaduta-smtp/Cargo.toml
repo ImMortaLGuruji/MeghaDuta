@@ -22,3 +22,4 @@ uuid = { workspace = true }
 meghaduta-domain = { workspace = true }
 meghaduta-networking = { workspace = true }
 meghaduta-security = { workspace = true }
+time = { workspace = true }

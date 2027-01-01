@@ -27,6 +27,7 @@
 | `530` | `5.7.0`  | Authentication required                                             |     No     | Unauthenticated submission            |
 | `535` | `5.7.8`  | Authentication credentials invalid                                  |     No     | `AUTH` failure                        |
 | `538` | `5.7.11` | Encryption required for authentication                              |     No     | `AUTH` without TLS                    |
+| `550` | `5.1.1`  | User unknown (local recipient not found in credential store)           |     No     | `RCPT TO`                             |
 | `550` | `5.7.1`  | Relaying denied / DMARC reject / dup `From:` / unauthorized `From:` |     No     | `RCPT TO` / `DATA`                    |
 | `552` | `5.3.4`  | Message size exceeds fixed maximum                                  |     No     | `MAIL FROM SIZE=` / `SmtpCodec`       |
 | `553` | `5.7.1`  | Envelope sender not owned by authenticated user                     |     No     | Submission `MAIL FROM`                |

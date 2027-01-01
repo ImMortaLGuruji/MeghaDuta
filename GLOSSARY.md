@@ -288,7 +288,7 @@ A headless background daemon (`apps/worker`) serving strictly as an Application 
 | RFC 7208        | Sender Policy Framework (SPF)                   | `meghaduta-smtp` (inbound verification)              |
 | RFC 6376        | DomainKeys Identified Mail (DKIM)               | `meghaduta-smtp` / `meghaduta-delivery`              |
 | RFC 7489        | DMARC Policy Verification                       | `meghaduta-smtp` (inbound evaluation)                |
-| RFC 8617        | Authenticated Received Chain (ARC)              | Post-v0.1.0 capability                               |
+| RFC 8617        | Authenticated Received Chain (ARC)              | `meghaduta-domain` (`v0.3.0`)                        |
 | RFC 4954        | SMTP Service Extension for Authentication       | `meghaduta-smtp` (Platform Security)                 |
 | RFC 4616        | PLAIN SASL Mechanism                            | `meghaduta-smtp`, `meghaduta-imap`                   |
 | RFC 3207        | SMTP Service Extension for Secure SMTP over TLS | `meghaduta-smtp`                                     |

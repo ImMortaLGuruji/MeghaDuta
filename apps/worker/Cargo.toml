@@ -13,6 +13,8 @@ workspace = true
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
+bytes = { workspace = true }
+time = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }
 meghaduta-config = { workspace = true }
@@ -22,6 +24,7 @@ meghaduta-telemetry = { workspace = true }
 meghaduta-domain = { workspace = true }
 meghaduta-mime = { workspace = true }
 meghaduta-queue = { workspace = true }
+meghaduta-security = { workspace = true }
 meghaduta-delivery = { workspace = true }
 meghaduta-search = { workspace = true }
 meghaduta-storage-maildir = { workspace = true }

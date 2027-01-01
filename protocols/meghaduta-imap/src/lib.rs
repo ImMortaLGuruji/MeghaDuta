@@ -8,12 +8,18 @@
 pub mod codec;
 pub mod command;
 pub mod error;
+pub mod fetch_fmt;
+pub mod search_ast;
 pub mod server;
 pub mod session;
 
 pub use codec::{ImapCodec, MAX_IMAP_LINE_LEN};
-pub use command::{ImapCommand, ParseImapError, SequenceRange, StoreAction, TaggedCommand};
+pub use command::{
+    ImapCommand, ParseImapError, SequenceRange, SequenceSet, StoreAction, TaggedCommand,
+};
 pub use error::ImapError;
+pub use fetch_fmt::{format_bodystructure, format_envelope, format_internaldate};
+pub use search_ast::{parse_search_expr, SearchExpr};
 pub use server::ImapServer;
 pub use session::{ImapConfig, ImapSession};
 
@@ -100,6 +106,16 @@ mod tests {
             })
         }
 
+        async fn insert_reference(
+            &self,
+            user: &str,
+            folder: &FolderId,
+            mail_id: MailId,
+            flags: FlagSet,
+        ) -> Result<MessageReference, DomainError> {
+            self.append_reference(user, folder, mail_id, flags).await
+        }
+
         async fn append_reference(
             &self,
             _user: &str,
@@ -151,7 +167,17 @@ mod tests {
             _user: &str,
             _folder: &FolderId,
         ) -> Result<Vec<MailId>, DomainError> {
-            Ok(vec![])
+            let mut guard = self.refs.lock().await;
+            let mut removed = Vec::new();
+            guard.retain(|r| {
+                if r.flags.contains(&meghaduta_domain::Flag::Deleted) {
+                    removed.push(r.mail_id);
+                    false
+                } else {
+                    true
+                }
+            });
+            Ok(removed)
         }
     }
 
@@ -456,6 +482,239 @@ mod tests {
         c_write.write_all(b"A8 LOGOUT\r\n").await?;
         let _ = lines.next_line().await?;
         let _ = lines.next_line().await?;
+        let _ = server_task.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn imap_v040_folder_ops_append_move_bodystructure_and_boolean_search(
+    ) -> Result<(), ImapError> {
+        let repos = Arc::new(MemRepos::default());
+        let bus = EventBus::new();
+        let cfg = ImapConfig {
+            hostname: "imap.meghaduta.test".to_string(),
+            inactivity_timeout: Duration::from_secs(5),
+            tls: None,
+            crypto_policy: CryptoPolicy::default(),
+        };
+        let mut session = ImapSession::new(
+            cfg,
+            true,
+            repos.clone(),
+            repos.clone(),
+            Arc::new(AcceptAllAuth),
+            bus,
+        );
+        let (mut client, mut server) = tokio::io::duplex(16384);
+        let server_task = tokio::spawn(async move { session.run(&mut server).await });
+        let (c_read, mut c_write) = tokio::io::split(&mut client);
+        let mut lines = BufReader::new(c_read).lines();
+        let _ = lines.next_line().await?;
+
+        c_write.write_all(b"B1 LOGIN alice secret\r\n").await?;
+        let _ = lines.next_line().await?;
+
+        c_write.write_all(b"B2 NAMESPACE\r\n").await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .contains("* NAMESPACE"));
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("B2 OK"));
+
+        c_write.write_all(b"B3 LIST \"\" \"%\"\r\n").await?;
+        let mut list_out = String::new();
+        loop {
+            let l = lines.next_line().await?.unwrap_or_default();
+            list_out.push_str(&l);
+            list_out.push('\n');
+            if l.starts_with("B3 OK") {
+                break;
+            }
+        }
+        assert!(list_out.contains("\\Sent"));
+        assert!(list_out.contains("\\Trash"));
+
+        // APPEND a real multipart message literal
+        let raw_mp = concat!(
+            "From: alice@example.org\r\n",
+            "To: bob@example.org\r\n",
+            "Subject: Multipart Check\r\n",
+            "Content-Type: multipart/mixed; boundary=\"bnd\"\r\n\r\n",
+            "--bnd\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+            "Part one text\r\n",
+            "--bnd\r\n",
+            "Content-Type: application/pdf\r\n\r\n",
+            "PDFBYTES\r\n",
+            "--bnd--\r\n"
+        );
+        c_write
+            .write_all(format!("B4 APPEND INBOX (\\Flagged) {{{}}}\r\n", raw_mp.len()).as_bytes())
+            .await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("+ Ready"));
+        c_write.write_all(raw_mp.as_bytes()).await?;
+        c_write.write_all(b"\r\n").await?;
+        let app_resp = lines.next_line().await?.unwrap_or_default();
+        assert!(app_resp.contains("APPENDUID"));
+
+        c_write.write_all(b"B5 SELECT INBOX\r\n").await?;
+        let mut sel_out = String::new();
+        loop {
+            let l = lines.next_line().await?.unwrap_or_default();
+            sel_out.push_str(&l);
+            if l.starts_with("B5 OK") {
+                break;
+            }
+        }
+        assert!(sel_out.contains("HIGHESTMODSEQ"));
+
+        // Recursive multipart BODYSTRUCTURE & ENVELOPE
+        c_write
+            .write_all(b"B6 FETCH 1 (BODYSTRUCTURE ENVELOPE INTERNALDATE MODSEQ)\r\n")
+            .await?;
+        let fetch_l = lines.next_line().await?.unwrap_or_default();
+        assert!(fetch_l.contains("\"MIXED\""));
+        assert!(fetch_l.contains("\"APPLICATION\" \"PDF\""));
+        assert!(fetch_l.contains("ENVELOPE"));
+        assert!(fetch_l.contains("MODSEQ"));
+        let _ = lines.next_line().await?;
+
+        // Section fetch BODY.PEEK[1]
+        c_write.write_all(b"B7 FETCH 1 (BODY.PEEK[1])\r\n").await?;
+        let sec_hdr = lines.next_line().await?.unwrap_or_default();
+        assert!(sec_hdr.contains("BODY[1]"));
+        let sec_body = lines.next_line().await?.unwrap_or_default();
+        assert!(sec_body.contains("Part one text"));
+        loop {
+            if lines
+                .next_line()
+                .await?
+                .unwrap_or_default()
+                .starts_with("B7 OK")
+            {
+                break;
+            }
+        }
+
+        // Boolean SEARCH AST: OR + NOT + HEADER + UID
+        c_write
+            .write_all(b"B8 SEARCH OR (FLAGGED NOT SEEN) (HEADER \"Subject\" \"Missing\")\r\n")
+            .await?;
+        assert_eq!(lines.next_line().await?.unwrap_or_default(), "* SEARCH 1");
+        let _ = lines.next_line().await?;
+
+        c_write
+            .write_all(b"B9 STATUS INBOX (MESSAGES UNSEEN HIGHESTMODSEQ)\r\n")
+            .await?;
+        let st = lines.next_line().await?.unwrap_or_default();
+        assert!(st.contains("MESSAGES 1"));
+        assert!(st.contains("UNSEEN 1"));
+        let _ = lines.next_line().await?;
+
+        // MOVE to Archive
+        c_write.write_all(b"B10 MOVE 1 Archive\r\n").await?;
+        let mut mv_out = String::new();
+        loop {
+            let l = lines.next_line().await?.unwrap_or_default();
+            mv_out.push_str(&l);
+            if l.starts_with("B10 OK") {
+                break;
+            }
+        }
+        assert!(mv_out.contains("COPYUID"));
+        assert!(mv_out.contains("* 1 EXPUNGE"));
+
+        // Malformed command must reply with tagged BAD per RFC 9051.
+        c_write.write_all(b"B10B LIST  %\r\n").await?;
+        let bad_resp = lines.next_line().await?.unwrap_or_default();
+        assert!(bad_resp.starts_with("B10B BAD "), "got: {bad_resp}");
+
+        // Comma-separated sequence set and ENABLE QRESYNC (RFC 5161 / 7162).
+        c_write.write_all(b"B10C ENABLE QRESYNC\r\n").await?;
+        assert_eq!(
+            lines.next_line().await?.unwrap_or_default(),
+            "* ENABLED QRESYNC"
+        );
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .starts_with("B10C OK"));
+        let parsed = TaggedCommand::parse("T1 FETCH 1,3:5 (UID FLAGS)")
+            .map_err(|err| ImapError::Framing(format!("{err:?}")))?;
+        assert!(matches!(parsed.command, ImapCommand::Fetch { .. }));
+        let app_dt =
+            TaggedCommand::parse("T2 APPEND \"INBOX\" \"30-Dec-2026 09:01:00 +0000\" {10}")
+                .map_err(|err| ImapError::Framing(format!("{err:?}")))?;
+        assert!(matches!(
+            app_dt.command,
+            ImapCommand::Append { size: 10, .. }
+        ));
+        let sel_cs = TaggedCommand::parse("T3 SELECT \"INBOX\" (CONDSTORE)")
+            .map_err(|err| ImapError::Framing(format!("{err:?}")))?;
+        assert!(matches!(sel_cs.command, ImapCommand::Select(ref name) if name == "INBOX"));
+
+        c_write.write_all(b"B11 LOGOUT\r\n").await?;
+        let _ = lines.next_line().await?;
+        let _ = lines.next_line().await?;
+        let _ = server_task.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn imap_throttles_failed_logins_and_lowercases_user() -> Result<(), ImapError> {
+        let repos = Arc::new(MemRepos::default());
+        let throttle = meghaduta_security::LoginThrottle::new(2, Duration::from_secs(60));
+        let cfg = ImapConfig {
+            hostname: "imap.meghaduta.test".to_string(),
+            inactivity_timeout: Duration::from_secs(5),
+            tls: None,
+            crypto_policy: CryptoPolicy::default(),
+        };
+        let mut session = ImapSession::new(
+            cfg,
+            true,
+            repos.clone(),
+            repos,
+            Arc::new(AcceptAllAuth),
+            EventBus::new(),
+        )
+        .with_login_throttle(throttle.clone());
+
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let server_task = tokio::spawn(async move { session.run(&mut server).await });
+        let (r, mut w) = tokio::io::split(&mut client);
+        let mut lines = BufReader::new(r).lines();
+        let _ = lines.next_line().await?;
+        w.write_all(b"L1 LOGIN ALICE wrong1\r\n").await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .contains("AUTHENTICATIONFAILED"));
+        w.write_all(b"L2 LOGIN alice wrong2\r\n").await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .contains("AUTHENTICATIONFAILED"));
+        w.write_all(b"L3 LOGIN alice secret\r\n").await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .contains("Too many failed attempts"));
+        assert!(throttle.is_locked("alice"));
+        w.write_all(b"L4 LOGOUT\r\n").await?;
         let _ = server_task.await;
         Ok(())
     }

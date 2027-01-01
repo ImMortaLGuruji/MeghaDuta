@@ -185,6 +185,7 @@ async fn main() -> anyhow::Result<()> {
             subs_addr.set_port(p);
         }
 
+        let login_throttle = meghaduta_security::LoginThrottle::default();
         let sub_server = SmtpServer::new(
             SmtpConfig {
                 hostname: cfg.server.hostname.clone(),
@@ -200,7 +201,8 @@ async fn main() -> anyhow::Result<()> {
             auth_verifier.clone(),
             vec![],
             Arc::clone(&notifier),
-        );
+        )
+        .with_login_throttle(login_throttle.clone());
         let subs_server = SmtpServer::new(
             SmtpConfig {
                 hostname: cfg.server.hostname,
@@ -216,7 +218,8 @@ async fn main() -> anyhow::Result<()> {
             auth_verifier,
             vec![],
             notifier,
-        );
+        )
+        .with_login_throttle(login_throttle);
         let sub_listener = NetworkListener::bind(sub_addr, limiter.clone()).await?;
         let subs_listener = NetworkListener::bind(subs_addr, limiter).await?;
         tracing::info!(sub = %sub_addr, subs = %subs_addr, "smtpd submission listeners active");
@@ -225,20 +228,43 @@ async fn main() -> anyhow::Result<()> {
             res = relay_server.serve(relay_listener) => res.context("relay error")?,
             res = sub_server.serve(sub_listener) => res.context("submission error")?,
             res = subs_server.serve(subs_listener) => res.context("submissions error")?,
-            _ = tokio::signal::ctrl_c() => {
+            _ = shutdown_signal() => {
                 tracing::info!("smtpd shutting down on signal");
             }
         }
     } else {
         tokio::select! {
             res = relay_server.serve(relay_listener) => res.context("smtpd server error")?,
-            _ = tokio::signal::ctrl_c() => {
+            _ = shutdown_signal() => {
                 tracing::info!("smtpd shutting down on signal");
             }
         }
     }
 
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        match sigterm.as_mut() {
+            Some(term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            None => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 #[cfg(test)]

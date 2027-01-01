@@ -1,0 +1,30 @@
+# Compose configuration. Before `docker compose up`, create docker/secrets/ with
+# fullchain.pem, privkey.pem and users.db (`meghaduta-cli user-add`).
+version = 1
+
+[server]
+hostname = "mx.example.test"
+local_domains = ["example.test"]
+
+[smtp]
+relay_listen = "0.0.0.0:25"
+submission_listen = "0.0.0.0:587"
+submissions_listen = "0.0.0.0:465"
+
+[imap]
+listen = "0.0.0.0:993"
+
+[pop3]
+listen = "0.0.0.0:995"
+
+[storage]
+backend = "maildir"
+maildir_root = "/var/mail/meghaduta"
+spool_dir = "/var/spool/meghaduta"
+
+[tls]
+cert_path = "/etc/meghaduta/secrets/fullchain.pem"
+key_path = "/etc/meghaduta/secrets/privkey.pem"
+
+[security]
+users_path = "/etc/meghaduta/secrets/users.db"

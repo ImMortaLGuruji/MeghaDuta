@@ -190,4 +190,124 @@ mod tests {
         let _ = tokio::fs::remove_dir_all(&dir).await;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn maildir_canonicalizes_users_migrates_and_deduplicates() -> Result<(), DomainError> {
+        let base = std::env::temp_dir().join(format!("meghaduta_canon_{}", MailId::new()));
+        let repo = MaildirMailboxRepository::new(base.clone());
+        let inbox = FolderId::inbox();
+        let m1 = MailId::new();
+        let m2 = MailId::new();
+
+        let r1 = repo
+            .append_reference("Alice", &inbox, m1, FlagSet::new())
+            .await?;
+        let r1_dup = repo
+            .append_reference("alice", &inbox, m1, FlagSet::new())
+            .await?;
+        assert_eq!(r1.uid, r1_dup.uid);
+        assert_eq!(repo.list_references("ALICE", &inbox).await?.len(), 1);
+        assert!(!base.join("users").join("Alice").exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let user_dir = base.join("users").join("alice");
+            let dir_mode = std::fs::metadata(&user_dir)
+                .map_err(crate::atomic::io_err)?
+                .permissions()
+                .mode()
+                & 0o777;
+            let uid_mode = std::fs::metadata(user_dir.join(".uidlist"))
+                .map_err(crate::atomic::io_err)?
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700, "user dir must be 0700");
+            assert_eq!(uid_mode, 0o600, ".uidlist must be 0600");
+        }
+
+        // Simulate legacy mixed-case directory with a distinct message and migrate it.
+        let legacy_dir = base.join("users").join("Alice");
+        tokio::fs::create_dir_all(legacy_dir.join("new"))
+            .await
+            .map_err(crate::atomic::io_err)?;
+        let legacy_ref = meghaduta_domain::MessageReference {
+            mail_id: m2,
+            uid: meghaduta_domain::Uid::first(),
+            folder: inbox.clone(),
+            flags: FlagSet::new(),
+            labels: Vec::new(),
+            received_at: time::OffsetDateTime::now_utc(),
+        };
+        let legacy_json = serde_json::json!({
+            "uid_validity": 1,
+            "next_uid": 2,
+            "entries": [legacy_ref],
+        });
+        tokio::fs::write(
+            legacy_dir.join(".uidlist"),
+            serde_json::to_vec(&legacy_json).map_err(|e| DomainError::Storage {
+                retryable: false,
+                message: e.to_string(),
+            })?,
+        )
+        .await
+        .map_err(crate::atomic::io_err)?;
+
+        let moved = repo.migrate_uppercase_users().await?;
+        assert_eq!(moved, 1);
+        assert!(!legacy_dir.exists());
+        let all = repo.list_references("alice", &inbox).await?;
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().any(|r| r.mail_id == m1));
+        assert!(all.iter().any(|r| r.mail_id == m2));
+
+        let _ = tokio::fs::remove_dir_all(&base).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn maildir_two_process_uidlist_locking_preserves_all_entries() -> Result<(), DomainError>
+    {
+        if let Ok(child_dir) = std::env::var("MEGHADUTA_UIDLIST_CHILD_DIR") {
+            let repo = MaildirMailboxRepository::new(PathBuf::from(child_dir));
+            let inbox = FolderId::inbox();
+            for _ in 0..25 {
+                repo.append_reference("bob", &inbox, MailId::new(), FlagSet::new())
+                    .await?;
+            }
+            return Ok(());
+        }
+
+        let base = std::env::temp_dir().join(format!("meghaduta_flock_{}", MailId::new()));
+        let exe = std::env::current_exe().map_err(crate::atomic::io_err)?;
+        let mut child = std::process::Command::new(exe)
+            .arg("--exact")
+            .arg("tests::maildir_two_process_uidlist_locking_preserves_all_entries")
+            .env("MEGHADUTA_UIDLIST_CHILD_DIR", &base)
+            .spawn()
+            .map_err(crate::atomic::io_err)?;
+
+        let repo = MaildirMailboxRepository::new(base.clone());
+        let inbox = FolderId::inbox();
+        for _ in 0..25 {
+            repo.append_reference("bob", &inbox, MailId::new(), FlagSet::new())
+                .await?;
+        }
+        let status = child.wait().map_err(crate::atomic::io_err)?;
+        assert!(status.success(), "child process failed: {status}");
+
+        let entries = repo.list_references("bob", &inbox).await?;
+        assert_eq!(entries.len(), 50, "concurrent writes lost .uidlist entries");
+        let mut uids: Vec<u32> = entries.iter().map(|e| e.uid.get()).collect();
+        uids.sort_unstable();
+        uids.dedup();
+        assert_eq!(uids.len(), 50, "duplicate UIDs assigned across processes");
+        assert_eq!(uids.first().copied(), Some(1));
+        assert_eq!(uids.last().copied(), Some(50));
+
+        let _ = tokio::fs::remove_dir_all(&base).await;
+        Ok(())
+    }
 }

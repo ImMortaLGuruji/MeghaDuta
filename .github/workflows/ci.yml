@@ -34,6 +34,18 @@ jobs:
       - name: Gate 4 - Documentation completeness
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
+  msrv:
+    name: MSRV Check (Rust 1.90)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.90
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify workspace compiles on declared rust-version
+        run: cargo check --workspace --all-targets
+
   audit:
     name: Security & License Audit
     runs-on: ubuntu-latest

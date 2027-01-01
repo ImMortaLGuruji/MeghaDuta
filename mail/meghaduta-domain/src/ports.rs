@@ -33,6 +33,21 @@ pub trait MailboxRepository: Send + Sync {
     async fn ensure_folder(&self, user: &str, folder: &FolderId)
         -> Result<FolderInfo, DomainError>;
 
+    /// Adds a new reference with a fresh UID, even if `folder` already references `mail_id`.
+    ///
+    /// Used by IMAP `COPY`/`MOVE`. Delivery must use `append_reference`, which is retry-safe.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError`] on storage failures.
+    async fn insert_reference(
+        &self,
+        user: &str,
+        folder: &FolderId,
+        mail_id: MailId,
+        flags: FlagSet,
+    ) -> Result<MessageReference, DomainError>;
+
     /// Appends a [`MessageReference`] pointing to `mail_id` into `folder`, assigning the next monotonic [`Uid`].
     async fn append_reference(
         &self,
@@ -60,6 +75,83 @@ pub trait MailboxRepository: Send + Sync {
 
     /// Permanently removes messages marked `\Deleted` from `folder` and returns their [`MailId`]s.
     async fn expunge(&self, user: &str, folder: &FolderId) -> Result<Vec<MailId>, DomainError>;
+
+    /// Lists all folders belonging to `user`.
+    async fn list_folders(&self, _user: &str) -> Result<Vec<FolderId>, DomainError> {
+        let mut out = vec![FolderId::inbox()];
+        for name in ["Sent", "Drafts", "Trash", "Junk", "Archive"] {
+            if let Ok(f) = FolderId::parse(name) {
+                out.push(f);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Deletes a non-`INBOX` folder belonging to `user`.
+    async fn delete_folder(&self, _user: &str, folder: &FolderId) -> Result<(), DomainError> {
+        Err(DomainError::NotFound(format!(
+            "folder delete not supported for {}",
+            folder.as_str()
+        )))
+    }
+
+    /// Renames a non-`INBOX` folder belonging to `user`.
+    async fn rename_folder(
+        &self,
+        _user: &str,
+        from: &FolderId,
+        _to: &FolderId,
+    ) -> Result<(), DomainError> {
+        Err(DomainError::NotFound(format!(
+            "folder rename not supported for {}",
+            from.as_str()
+        )))
+    }
+
+    /// Permanently removes only messages in `uids` that are also marked `\Deleted` (RFC 4315 / RFC 9051 `UID EXPUNGE`).
+    async fn expunge_uids(
+        &self,
+        user: &str,
+        folder: &FolderId,
+        _uids: &[Uid],
+    ) -> Result<Vec<MailId>, DomainError> {
+        self.expunge(user, folder).await
+    }
+
+    /// Copies the message reference identified by `uid` from `from` into `to`.
+    async fn copy_reference(
+        &self,
+        user: &str,
+        from: &FolderId,
+        uid: Uid,
+        to: &FolderId,
+    ) -> Result<MessageReference, DomainError> {
+        let refs = self.list_references(user, from).await?;
+        let source = refs
+            .into_iter()
+            .find(|r| r.uid == uid)
+            .ok_or_else(|| DomainError::NotFound(format!("UID {} not found", uid.get())))?;
+        let _ = self.ensure_folder(user, to).await?;
+        // `COPY` must always create a new message (RFC 9051 6.4.7), so it never deduplicates.
+        self.insert_reference(user, to, source.mail_id, source.flags)
+            .await
+    }
+
+    /// Atomically copies `uid` from `from` to `to` and expunges the source reference (RFC 6851 `MOVE`).
+    async fn move_reference(
+        &self,
+        user: &str,
+        from: &FolderId,
+        uid: Uid,
+        to: &FolderId,
+    ) -> Result<MessageReference, DomainError> {
+        let copied = self.copy_reference(user, from, uid, to).await?;
+        let mut del_flags = copied.flags.clone();
+        del_flags.insert(crate::Flag::Deleted);
+        self.update_flags(user, from, uid, del_flags).await?;
+        let _ = self.expunge_uids(user, from, &[uid]).await?;
+        Ok(copied)
+    }
 }
 
 /// Persistence port for derived analytical [`MailMetadata`].

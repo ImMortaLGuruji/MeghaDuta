@@ -1,9 +1,11 @@
-# MeghaDūta v0.3.x Configuration Example
+# MeghaDūta v0.4.x Configuration Example
 # Copy to config.toml and adjust paths, hostnames, and domains for your environment.
 # Validate with: meghaduta-cli config-check --config config.toml
 #
 # Precedence: CLI overrides -> MEGHADUTA__* env vars -> config.toml -> built-in defaults.
 # Unknown keys are rejected strictly (#[serde(deny_unknown_fields)]).
+# Credential files, stored messages, metadata, and SQLite DBs are created 0600/0700 on Unix.
+# Optional per-user Sieve filters live at <maildir_root>/users/<lowercase-user>/default.sieve.
 
 version = 1
 

@@ -20,3 +20,6 @@ desktop.ini
 # Temporary test logs and caches
 *.log
 /scratch/
+
+# Local Compose secrets
+/docker/secrets/

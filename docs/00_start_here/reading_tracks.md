@@ -48,7 +48,7 @@ Estimated time: **5-6 hours**.
 
 ## Track 4: Quick Reference While Debugging
 
-- **[RFC Digest](../reference/rfc_digest.md)** - 38 RFCs with exact status.
+- **[RFC Digest](../reference/rfc_digest.md)** - 40 RFCs with exact status.
 - **[Protocol Status Codes](../reference/status_codes.md)** - SMTP, RFC 3463, IMAP, POP3.
 - **[Configuration & CLI Reference](../reference/config_and_cli.md)** - every TOML key, env var, and CLI flag.
 - **[Ch 15 §15.1 Wire-Trace Cookbook](../handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md)**

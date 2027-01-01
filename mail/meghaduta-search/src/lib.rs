@@ -41,6 +41,10 @@ pub enum SearchError {
     #[error("search writer lock poisoned")]
     LockPoisoned,
 
+    /// Mutating operation attempted on a read-only search index handle.
+    #[error("search index is opened read-only")]
+    ReadOnly,
+
     /// Underlying canonical storage error during index rebuild.
     #[error("storage error during search operation: {0}")]
     Domain(#[from] DomainError),
@@ -205,7 +209,7 @@ fn make_doc_key(user: &str, folder: &FolderId, mail_id: &MailId) -> String {
 pub struct TantivySearchIndex {
     index: Index,
     reader: IndexReader,
-    writer: Arc<Mutex<IndexWriter>>,
+    writer: Option<Arc<Mutex<IndexWriter>>>,
     fields: SchemaFields,
     commit_policy: CommitPolicy,
     pending_docs: Arc<AtomicUsize>,
@@ -226,16 +230,31 @@ impl TantivySearchIndex {
     ///
     /// Returns [`SearchError`] if the directory cannot be created or the index fails to open.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SearchError> {
-        let dir_path = path.as_ref();
-        std::fs::create_dir_all(dir_path)?;
-        let (schema, fields) = build_schema();
-        let mmap_dir = MmapDirectory::open(dir_path).map_err(tantivy::TantivyError::from)?;
-        let index = if Index::exists(&mmap_dir).map_err(tantivy::TantivyError::from)? {
-            Index::open(mmap_dir)?
-        } else {
-            Index::create(mmap_dir, schema, tantivy::IndexSettings::default())?
-        };
+        let index = open_or_create_index(path.as_ref())?;
+        let (_, fields) = build_schema();
         Self::from_index(index, fields)
+    }
+
+    /// Opens an existing Tantivy index at `path` in read-only mode (no writer lock acquired).
+    ///
+    /// Safe to call concurrently from reader daemons such as `imapd` or
+    /// `meghaduta-cli search-query` while `worker` holds the exclusive `IndexWriter` lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] if the directory cannot be created or the index fails to open.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, SearchError> {
+        let index = open_or_create_index(path.as_ref())?;
+        let (_, fields) = build_schema();
+        let reader = index.reader()?;
+        Ok(Self {
+            index,
+            reader,
+            writer: None,
+            fields,
+            commit_policy: CommitPolicy::Immediate,
+            pending_docs: Arc::new(AtomicUsize::new(0)),
+        })
     }
 
     /// Creates an isolated in-memory Tantivy index for deterministic tests.
@@ -290,7 +309,7 @@ impl TantivySearchIndex {
         Ok(Self {
             index,
             reader,
-            writer: Arc::new(Mutex::new(writer)),
+            writer: Some(Arc::new(Mutex::new(writer))),
             fields,
             commit_policy: CommitPolicy::Immediate,
             pending_docs: Arc::new(AtomicUsize::new(0)),
@@ -298,11 +317,32 @@ impl TantivySearchIndex {
     }
 }
 
+fn open_or_create_index(dir_path: &Path) -> Result<Index, SearchError> {
+    std::fs::create_dir_all(dir_path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir_path, std::fs::Permissions::from_mode(0o700));
+    }
+    let (schema, _) = build_schema();
+    let mmap_dir = MmapDirectory::open(dir_path).map_err(tantivy::TantivyError::from)?;
+    if Index::exists(&mmap_dir).map_err(tantivy::TantivyError::from)? {
+        return Ok(Index::open(mmap_dir)?);
+    }
+    match Index::create(mmap_dir.clone(), schema, tantivy::IndexSettings::default()) {
+        Ok(index) => Ok(index),
+        Err(_) if Index::exists(&mmap_dir).map_err(tantivy::TantivyError::from)? => {
+            Ok(Index::open(mmap_dir)?)
+        }
+        Err(err) => Err(SearchError::Tantivy(err)),
+    }
+}
+
 #[async_trait]
 impl SearchIndex for TantivySearchIndex {
     async fn index_document(&self, document: &SearchDocument) -> Result<(), SearchError> {
+        let writer = Arc::clone(self.writer.as_ref().ok_or(SearchError::ReadOnly)?);
         let doc_owned = document.clone();
-        let writer = Arc::clone(&self.writer);
         let reader = self.reader.clone();
         let pending_docs = Arc::clone(&self.pending_docs);
         let policy = self.commit_policy;
@@ -345,8 +385,8 @@ impl SearchIndex for TantivySearchIndex {
         folder: &FolderId,
         mail_id: &MailId,
     ) -> Result<(), SearchError> {
+        let writer = Arc::clone(self.writer.as_ref().ok_or(SearchError::ReadOnly)?);
         let key = make_doc_key(user, folder, mail_id);
-        let writer = Arc::clone(&self.writer);
         let reader = self.reader.clone();
         let pending_docs = Arc::clone(&self.pending_docs);
         let policy = self.commit_policy;
@@ -371,7 +411,7 @@ impl SearchIndex for TantivySearchIndex {
     }
 
     async fn flush(&self) -> Result<(), SearchError> {
-        let writer = Arc::clone(&self.writer);
+        let writer = Arc::clone(self.writer.as_ref().ok_or(SearchError::ReadOnly)?);
         let reader = self.reader.clone();
         let pending_docs = Arc::clone(&self.pending_docs);
         tokio::task::spawn_blocking(move || {
@@ -386,7 +426,7 @@ impl SearchIndex for TantivySearchIndex {
     }
 
     async fn clear(&self) -> Result<(), SearchError> {
-        let writer = Arc::clone(&self.writer);
+        let writer = Arc::clone(self.writer.as_ref().ok_or(SearchError::ReadOnly)?);
         let reader = self.reader.clone();
         let pending_docs = Arc::clone(&self.pending_docs);
         tokio::task::spawn_blocking(move || {
@@ -409,6 +449,7 @@ impl SearchIndex for TantivySearchIndex {
 
         let index = self.index.clone();
         let reader = self.reader.clone();
+        let is_read_only = self.writer.is_none();
         let fields = self.fields;
         let user_norm = query.user.to_ascii_lowercase();
         let folder_filter = query.folder.as_ref().map(|f| f.as_str().to_string());
@@ -417,6 +458,9 @@ impl SearchIndex for TantivySearchIndex {
         let limit = query.limit;
 
         tokio::task::spawn_blocking(move || {
+            if is_read_only {
+                let _ = reader.reload();
+            }
             let searcher = reader.searcher();
             let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
                 Occur::Must,
@@ -759,6 +803,41 @@ mod tests {
             })
             .await?;
         assert_eq!(after_flush.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tantivy_open_read_only_coexists_with_active_writer(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("meghaduta_search_ro_{}", MailId::new()));
+        let inbox = FolderId::inbox();
+        let mail = sample_mail(b"From: a@b.com\r\nSubject: Shared index\r\n\r\nVisible live")?;
+
+        let writer = TantivySearchIndex::open(&dir)?;
+        let reader = TantivySearchIndex::open_read_only(&dir)?;
+
+        writer
+            .index_document(&extract_search_document("alice", &inbox, 1, &mail))
+            .await?;
+
+        let hits = reader
+            .search(&SearchQuery {
+                user: "alice".to_string(),
+                folder: Some(inbox),
+                field: SearchField::Subject,
+                text: "shared".to_string(),
+                limit: 10,
+            })
+            .await?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].mail_id, mail.id);
+
+        let err = reader.clear().await;
+        assert!(matches!(err, Err(SearchError::ReadOnly)));
+
+        drop(reader);
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

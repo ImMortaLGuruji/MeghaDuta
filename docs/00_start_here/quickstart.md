@@ -6,7 +6,7 @@ This guide walks you from a fresh clone to sending, queuing, storing, and retrie
 
 ## 1. Prerequisites
 
-- **Rust 1.80+** (Edition 2021) with `cargo`, `rustfmt`, and `clippy`.
+- **Rust 1.90+** (Edition 2021) with `cargo`, `rustfmt`, and `clippy`.
 - **OpenSSL** (for generating a self-signed test TLS certificate).
 - **Optional CLI tools:** `nc` / `netcat`, `openssl s_client`, or `swaks` for talking raw SMTP/IMAP/POP3.
 - **Windows note:** If Windows Smart App Control blocks `target/debug/build/*.exe` (`os error 4551`), build and run tests either on a **Windows Dev Drive** or inside Docker:

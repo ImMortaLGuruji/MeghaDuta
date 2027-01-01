@@ -7,12 +7,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::{BufMut, BytesMut};
 use meghaduta_domain::{
-    prepend_auth_results, AuthenticationResults, Envelope, ForwardPath, Hostname, Mail, MailId,
-    MailProcessor, MailRepository, Message, ProcessingContext, ProcessorOutcome, ProcessorOutput,
-    ReversePath,
+    prepend_auth_results, AuthenticationResults, EmailAddress, Envelope, ForwardPath, Hostname,
+    Mail, MailId, MailProcessor, MailRepository, Message, ProcessingContext, ProcessorOutcome,
+    ProcessorOutput, ReversePath,
 };
 use meghaduta_networking::TlsConfig;
-use meghaduta_security::{AuthVerifier, CryptoPolicy, SecurityError};
+use meghaduta_security::{AuthVerifier, CryptoPolicy, LoginThrottle, SecurityError};
 use secrecy::SecretString;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
@@ -101,6 +101,19 @@ enum SessionPhase {
     HaveRcpt,
 }
 
+/// Maximum `Received` headers accepted before a message is treated as looping.
+const MAX_HOPS: usize = 100;
+
+fn count_received_headers(raw: &[u8]) -> usize {
+    raw.split(|b| *b == b'\n')
+        .take_while(|line| !line.is_empty() && *line != b"\r")
+        .filter(|line| {
+            line.get(..9)
+                .is_some_and(|name| name.eq_ignore_ascii_case(b"received:"))
+        })
+        .count()
+}
+
 /// Per-connection RFC 5321 SMTP session state machine.
 pub struct SmtpSession {
     config: SmtpConfig,
@@ -117,6 +130,7 @@ pub struct SmtpSession {
     auth_verifier: Option<Arc<dyn AuthVerifier>>,
     inband_processors: Vec<Arc<dyn MailProcessor>>,
     notifier: Arc<dyn IngressNotifier>,
+    login_throttle: LoginThrottle,
 }
 
 impl SmtpSession {
@@ -146,7 +160,15 @@ impl SmtpSession {
             auth_verifier,
             inband_processors,
             notifier,
+            login_throttle: LoginThrottle::default(),
         }
+    }
+
+    /// Shares a failed-`AUTH` throttle across connections.
+    #[must_use]
+    pub fn with_login_throttle(mut self, throttle: LoginThrottle) -> Self {
+        self.login_throttle = throttle;
+        self
     }
 
     /// Drives the SMTP session over an arbitrary async stream (`TcpStream`, `TlsStream`, or `DuplexStream`).
@@ -238,6 +260,21 @@ impl SmtpSession {
                     }
                     continue;
                 }
+            };
+
+            let cmd = match cmd {
+                SmtpCommand::RcptPostmaster => {
+                    let domain = self
+                        .config
+                        .local_domains
+                        .first()
+                        .map_or(self.config.hostname.as_str(), String::as_str);
+                    match EmailAddress::parse(&format!("postmaster@{domain}")) {
+                        Ok(addr) => SmtpCommand::RcptTo(ForwardPath::new(addr)),
+                        Err(_) => SmtpCommand::RcptPostmaster,
+                    }
+                }
+                other => other,
             };
 
             match cmd {
@@ -365,9 +402,25 @@ impl SmtpSession {
                         write_line(stream, "550 5.7.1 Relaying denied").await?;
                         continue;
                     }
+                    // Reject unknown local recipients before accepting into queue.
+                    if self.is_local_domain(fwd.address().domain()) {
+                        if let Some(ref verifier) = self.auth_verifier {
+                            let local = fwd.address().local_part();
+                            // RFC 5321 4.5.1: `postmaster` must always be accepted.
+                            if !local.eq_ignore_ascii_case("postmaster")
+                                && !verifier.user_exists(local)
+                            {
+                                write_line(stream, "550 5.1.1 User unknown").await?;
+                                continue;
+                            }
+                        }
+                    }
                     self.forward_paths.push(fwd);
                     self.phase = SessionPhase::HaveRcpt;
                     write_line(stream, "250 2.1.5 Recipient OK").await?;
+                }
+                SmtpCommand::RcptPostmaster => {
+                    write_line(stream, "451 4.3.5 No postmaster address configured").await?;
                 }
                 SmtpCommand::Data => {
                     if self.phase != SessionPhase::HaveRcpt {
@@ -522,13 +575,25 @@ impl SmtpSession {
             }
         };
 
+        let throttle_key = LoginThrottle::key(Some(self.peer_ip), &username);
+        if self.login_throttle.is_locked(&throttle_key) {
+            write_line(
+                stream,
+                "454 4.7.0 Too many failed attempts; try again later",
+            )
+            .await?;
+            return Ok(());
+        }
+
         match verifier.verify(&username, &password, self.is_tls).await {
             Ok(()) => {
+                self.login_throttle.record_success(&throttle_key);
                 self.consecutive_errors = 0;
-                self.authenticated_user = Some(username);
+                self.authenticated_user = Some(username.to_ascii_lowercase());
                 write_line(stream, "235 2.7.0 Authentication successful").await?;
             }
             Err(_) => {
+                let _ = self.login_throttle.record_failure(&throttle_key);
                 let should_close = self
                     .record_error(stream, "535 5.7.8 Authentication credentials invalid")
                     .await?;
@@ -538,6 +603,33 @@ impl SmtpSession {
             }
         }
         Ok(())
+    }
+
+    /// Prepends the RFC 5321 4.4 trace header. Submission clients' IPs are not disclosed.
+    fn prepend_received(&self, raw: &[u8], mail: &Mail) -> Vec<u8> {
+        let from = mail.envelope.ehlo_domain.as_str();
+        let client = if self.config.mode == SmtpListenerMode::Relay {
+            format!(" ([{}])", self.peer_ip)
+        } else {
+            String::new()
+        };
+        let protocol = match (self.is_tls, self.authenticated_user.is_some()) {
+            (true, true) => "ESMTPSA",
+            (true, false) => "ESMTPS",
+            (false, true) => "ESMTPA",
+            (false, false) => "ESMTP",
+        };
+        let date = time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc2822)
+            .unwrap_or_default();
+        let mut out = format!(
+            "Received: from {from}{client}\r\n\tby {} with {protocol} id {};\r\n\t{date}\r\n",
+            self.config.hostname.as_str(),
+            mail.id,
+        )
+        .into_bytes();
+        out.extend_from_slice(raw);
+        out
     }
 
     async fn commit_two_phase_ingress(&self, raw_bytes: bytes::Bytes) -> String {
@@ -556,6 +648,11 @@ impl SmtpSession {
             Ok(env) => env,
             Err(err) => return format!("554 5.5.0 {err}"),
         };
+
+        // RFC 5321 6.3: bound forwarding loops by counting trace headers.
+        if count_received_headers(&raw_bytes) >= MAX_HOPS {
+            return "554 5.4.6 Too many hops; mail loop detected".to_string();
+        }
 
         // In-band duplicate From: header defense against spoofing/smuggling.
         if count_from_headers(&raw_bytes) > 1 {
@@ -655,6 +752,14 @@ impl SmtpSession {
         } else {
             Arc::clone(&mail)
         };
+
+        let final_mail = Arc::new(Mail {
+            id: final_mail.id,
+            envelope: final_mail.envelope.clone(),
+            message: Message::from_bytes(bytes::Bytes::from(
+                self.prepend_received(final_mail.message.as_slice(), &final_mail),
+            )),
+        });
 
         // Phase 1b: Durable MailRepository persistence before 250 OK.
         if let Err(err) = self.mail_repo.store(&final_mail).await {

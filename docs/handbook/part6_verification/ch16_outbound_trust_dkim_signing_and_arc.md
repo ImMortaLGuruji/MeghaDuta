@@ -1,7 +1,7 @@
 # Chapter 16 - Outbound Trust, DKIM Signing, PSL & ARC
 
 > **Part VI: Verification, Operations & Evolution**  
-> **Previous:** [Chapter 15 - Wire Traces, Testing, CI & Roadmap](ch15_wire_traces_testing_ci_and_roadmap.md) | **Next:** [Hands-On Labs](../../labs/lab_01_raw_smtp_and_framing.md)
+> **Previous:** [Chapter 15 - Wire Traces, Testing, CI & Roadmap](ch15_wire_traces_testing_ci_and_roadmap.md) | **Next:** [Chapter 17 - Deep IMAP Synchronization, Sieve & LMTP](ch17_deep_imap_sieve_and_lmtp.md)
 
 Receiving email safely is only half of running a trustworthy mail server. The moment your users click **Send** to an external recipient at Gmail, Outlook, or Fastmail, the roles reverse: **you** must prove your domain's identity, negotiate encrypted transport, survive forwarding hops without breaking DMARC, normalize internationalized addresses safely, and publish accurate aggregate reports for domains you receive from.
 

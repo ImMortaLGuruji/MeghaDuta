@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use meghaduta_domain::{
-    sign_and_prepend_all, Delivery, DeliveryRepository, DeliveryStatus, DkimSigner, Hostname, Mail,
-    MailRepository, Message, ReversePath,
+    sign_and_prepend_all, Delivery, DeliveryRepository, DeliveryStatus, DkimSigner, EmailAddress,
+    Hostname, Mail, MailRepository, Message, ReversePath,
 };
 use time::OffsetDateTime;
 
@@ -27,6 +27,29 @@ pub use planner::{DeliveryPlanner, DeliveryTarget};
 pub use relay::{dot_stuff, OutboundRelayEngine, OutboundTlsPolicy, RelayOutcome, TlsSessionInfo};
 pub use ssrf::{is_routable_ip, is_self_mx};
 
+/// Failure to hand a message to a local mailbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalDeliveryError {
+    /// Never retried; produces a DSN.
+    Permanent(String),
+    /// Retried on the delivery schedule.
+    Transient(String),
+}
+
+/// Delivery path for recipients hosted on this server.
+#[async_trait::async_trait]
+pub trait LocalDelivery: Send + Sync {
+    /// Whether `domain` is hosted locally.
+    fn handles(&self, domain: &str) -> bool;
+
+    /// Queues `mail` for the local `recipient`.
+    async fn deliver(
+        &self,
+        mail: &Mail,
+        recipient: &EmailAddress,
+    ) -> Result<(), LocalDeliveryError>;
+}
+
 /// High-level outbound delivery coordinator executing due [`Delivery`] records.
 pub struct DeliveryService {
     delivery_repo: Arc<dyn DeliveryRepository>,
@@ -35,6 +58,7 @@ pub struct DeliveryService {
     relay: OutboundRelayEngine,
     dsn: DsnGenerator,
     dkim_signers: Vec<Arc<DkimSigner>>,
+    local: Option<Arc<dyn LocalDelivery>>,
 }
 
 impl DeliveryService {
@@ -54,7 +78,15 @@ impl DeliveryService {
             relay,
             dsn,
             dkim_signers: Vec::new(),
+            local: None,
         }
+    }
+
+    /// Routes recipients of local domains back into the local queue.
+    #[must_use]
+    pub fn with_local_delivery(mut self, local: Arc<dyn LocalDelivery>) -> Self {
+        self.local = Some(local);
+        self
     }
 
     /// Attaches one or more [`DkimSigner`] instances (for dual RSA-SHA256 / Ed25519
@@ -84,6 +116,27 @@ impl DeliveryService {
 
     async fn deliver_one(&self, record: &mut Delivery) -> Result<(), DeliveryError> {
         let loaded_mail = self.mail_repo.load(&record.mail_id).await?;
+        // Our own domains never go out over MX: the planner would block them as self-MX.
+        if let Some(local) = self.local.clone() {
+            if local.handles(record.recipient.domain()) {
+                record.attempts += 1;
+                let reverse = &loaded_mail.envelope.reverse_path;
+                match local.deliver(&loaded_mail, &record.recipient).await {
+                    Ok(()) => {
+                        record.status = DeliveryStatus::Delivered;
+                        record.last_smtp_response = Some("250 2.0.0 queued locally".to_string());
+                        self.delivery_repo.save(record).await?;
+                    }
+                    Err(LocalDeliveryError::Permanent(reason)) => {
+                        self.mark_permanent_failure(record, reverse, reason).await?;
+                    }
+                    Err(LocalDeliveryError::Transient(reason)) => {
+                        self.mark_transient_failure(record, reverse, reason).await?;
+                    }
+                }
+                return Ok(());
+            }
+        }
         let mail = if self.dkim_signers.is_empty() {
             loaded_mail
         } else {

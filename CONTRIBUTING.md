@@ -24,7 +24,7 @@ Before contributing, read the unified sequential handbook ([`docs/INDEX.md`](doc
 3. **Part III (Security):** [Ch 07 - TLS & Secrets](docs/handbook/part3_security/ch07_transport_crypto_and_secrets.md), [Ch 08 - SPF/DKIM/DMARC](docs/handbook/part3_security/ch08_spf_dkim_dmarc_and_arc.md)
 4. **Part IV (Storage & Search):** [Ch 09 - Maildir++](docs/handbook/part4_storage/ch09_posix_durability_and_maildir.md) through [Ch 11 - Tantivy](docs/handbook/part4_storage/ch11_full_text_search_with_tantivy.md)
 5. **Part V (Architecture & Rust):** [Ch 12](docs/handbook/part5_architecture/ch12_system_architecture_and_lifecycles.md) through [Ch 14](docs/handbook/part5_architecture/ch14_rust_idioms_and_code_walkthroughs.md)
-6. **Part VI (Verification) & ADRs:** [Ch 15](docs/handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md) & [`docs/adr/`](docs/adr/)
+6. **Part VI (Verification) & ADRs:** [Ch 15](docs/handbook/part6_verification/ch15_wire_traces_testing_ci_and_roadmap.md) - [Ch 17](docs/handbook/part6_verification/ch17_deep_imap_sieve_and_lmtp.md) & [`docs/adr/`](docs/adr/)
 
 Consult [`GLOSSARY.md`](GLOSSARY.md) for normative Ubiquitous Language terms (`Mail`, `Mailbox`, `Metadata`, `Delivery`, `Queue`, `Scheduler`).
 

@@ -18,7 +18,7 @@ See `src/` for full rustdoc documentation and the companion guide: [Ch 07 - TLS,
 
 ## Dependencies
 
-- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `tokio`, `rustls`, `tokio-rustls`, `tracing`
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `tokio`, `rustls`, `rustls-pki-types`, `tokio-rustls`, `tracing`
 - **MUST NOT depend on:** `mail/*`, `protocols/*`, `infrastructure/*`, `apps/*`
 
 ---

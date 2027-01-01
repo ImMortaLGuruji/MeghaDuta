@@ -9,7 +9,7 @@ use meghaduta_domain::{
     Flag, FolderId, MailRepository, MailboxLockRepository, MailboxRepository, MessageReference,
 };
 use meghaduta_networking::TlsConfig;
-use meghaduta_security::{AuthVerifier, CryptoPolicy, SecurityError};
+use meghaduta_security::{AuthVerifier, CryptoPolicy, LoginThrottle, SecurityError};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
 use tokio_util::codec::Decoder;
@@ -62,6 +62,9 @@ pub struct Pop3Session {
     mail_repo: Arc<dyn MailRepository>,
     mailbox_repo: Arc<dyn MailboxRepository>,
     auth_verifier: Arc<dyn AuthVerifier>,
+    login_throttle: LoginThrottle,
+    peer_ip: Option<std::net::IpAddr>,
+    failed_logins: u32,
     lock_manager: Pop3LockManager,
 }
 
@@ -91,8 +94,25 @@ impl Pop3Session {
             mail_repo,
             mailbox_repo,
             auth_verifier,
+            login_throttle: LoginThrottle::default(),
+            peer_ip: None,
+            failed_logins: 0,
             lock_manager,
         }
+    }
+
+    /// Sets the client address used to scope failed-login throttling.
+    #[must_use]
+    pub const fn with_peer_ip(mut self, ip: std::net::IpAddr) -> Self {
+        self.peer_ip = Some(ip);
+        self
+    }
+
+    /// Attaches a shared [`LoginThrottle`] for cross-session failed-login rate limiting.
+    #[must_use]
+    pub fn with_login_throttle(mut self, throttle: LoginThrottle) -> Self {
+        self.login_throttle = throttle;
+        self
     }
 
     /// Attaches an optional cross-process [`MailboxLockRepository`] (e.g., SQLite WAL leases).
@@ -111,14 +131,52 @@ impl Pop3Session {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
+        let _ = self.drive(stream, true).await?;
+        Ok(())
+    }
+
+    /// Drives the POP3 session, returning `Ok(true)` if the client requested `STLS` upgrade.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Pop3Error`] on framing or I/O failures.
+    pub async fn run_until_stls<S>(&mut self, stream: &mut S) -> Result<bool, Pop3Error>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        self.drive(stream, true).await
+    }
+
+    /// Resumes a POP3 session after a `STLS` TLS handshake completes, resetting
+    /// pending auth state per RFC 2595 §4.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Pop3Error`] on framing or I/O failures.
+    pub async fn run_after_stls<S>(&mut self, stream: &mut S) -> Result<(), Pop3Error>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        self.is_tls = true;
+        self.pending_user = None;
+        let _ = self.drive(stream, false).await?;
+        Ok(())
+    }
+
+    async fn drive<S>(&mut self, stream: &mut S, send_greeting: bool) -> Result<bool, Pop3Error>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
         let mut codec = Pop3Codec::new();
         let mut read_buf = BytesMut::with_capacity(2048);
 
-        write_line(
-            stream,
-            &format!("+OK {} MeghaDuta POP3 server ready", self.config.hostname),
-        )
-        .await?;
+        if send_greeting {
+            write_line(
+                stream,
+                &format!("+OK {} MeghaDuta POP3 server ready", self.config.hostname),
+            )
+            .await?;
+        }
 
         loop {
             let Some(line) = read_line(
@@ -130,7 +188,7 @@ impl Pop3Session {
             .await?
             else {
                 self.release_distributed_lock().await;
-                return Ok(());
+                return Ok(false);
             };
 
             let cmd = match Pop3Command::parse(&line) {
@@ -145,15 +203,38 @@ impl Pop3Session {
                 Pop3Command::Capa => {
                     write_line(stream, "+OK Capability list follows").await?;
                     write_line(stream, "USER").await?;
+                    write_line(stream, "TOP").await?;
                     write_line(stream, "UIDL").await?;
+                    if !self.is_tls && self.config.tls.is_some() {
+                        write_line(stream, "STLS").await?;
+                    }
                     write_line(stream, ".").await?;
+                }
+                Pop3Command::Stls => {
+                    if self.is_tls || self.authenticated_user.is_some() || self.config.tls.is_none()
+                    {
+                        write_line(stream, "-ERR STLS not available").await?;
+                        continue;
+                    }
+                    write_line(stream, "+OK Begin TLS negotiation").await?;
+                    return Ok(true);
                 }
                 Pop3Command::User(user) => {
                     if self.authenticated_user.is_some() {
                         write_line(stream, "-ERR Already authenticated").await?;
                         continue;
                     }
-                    self.pending_user = Some(user);
+                    if let Err(SecurityError::TlsRequired) =
+                        self.config.crypto_policy.check_auth_transport(self.is_tls)
+                    {
+                        write_line(
+                            stream,
+                            "-ERR [PRIVACYREQUIRED] TLS required before authentication",
+                        )
+                        .await?;
+                        continue;
+                    }
+                    self.pending_user = Some(user.to_ascii_lowercase());
                     write_line(stream, "+OK User accepted").await?;
                 }
                 Pop3Command::Pass(password) => {
@@ -172,14 +253,36 @@ impl Pop3Session {
                         continue;
                     };
                     if self
+                        .login_throttle
+                        .is_locked(&LoginThrottle::key(self.peer_ip, &user))
+                    {
+                        write_line(
+                            stream,
+                            "-ERR [AUTH] Too many failed attempts; try again later",
+                        )
+                        .await?;
+                        continue;
+                    }
+                    if self
                         .auth_verifier
                         .verify(&user, &password, self.is_tls)
                         .await
                         .is_err()
                     {
+                        let _ = self
+                            .login_throttle
+                            .record_failure(&LoginThrottle::key(self.peer_ip, &user));
+                        self.failed_logins = self.failed_logins.saturating_add(1);
                         write_line(stream, "-ERR [AUTH] Invalid credentials").await?;
+                        if self.failed_logins >= 5 {
+                            self.release_distributed_lock().await;
+                            return Ok(false);
+                        }
                         continue;
                     }
+                    self.login_throttle
+                        .record_success(&LoginThrottle::key(self.peer_ip, &user));
+                    self.failed_logins = 0;
                     if let Some(ref dist_lock) = self.distributed_lock {
                         let acquired = dist_lock
                             .try_acquire(
@@ -275,6 +378,20 @@ impl Pop3Session {
                     write_line(stream, &format!("+OK {} octets", item.size)).await?;
                     write_dot_stuffed_body(stream, mail.message.as_slice()).await?;
                 }
+                Pop3Command::Top(num, body_lines) => {
+                    if self.authenticated_user.is_none() {
+                        write_line(stream, "-ERR Not authenticated").await?;
+                        continue;
+                    }
+                    let Some(item) = self.get_active(num) else {
+                        write_line(stream, "-ERR No such message").await?;
+                        continue;
+                    };
+                    let mail = self.mail_repo.load(&item.reference.mail_id).await?;
+                    let top_bytes = extract_top_bytes(mail.message.as_slice(), body_lines);
+                    write_line(stream, "+OK top of message follows").await?;
+                    write_dot_stuffed_body(stream, &top_bytes).await?;
+                }
                 Pop3Command::Dele(num) => {
                     if self.authenticated_user.is_none() {
                         write_line(stream, "-ERR Not authenticated").await?;
@@ -344,7 +461,7 @@ impl Pop3Session {
                         &format!("+OK {} POP3 server signing off", self.config.hostname),
                     )
                     .await?;
-                    return Ok(());
+                    return Ok(false);
                 }
             }
         }
@@ -436,6 +553,36 @@ async fn write_dot_stuffed_body<S: AsyncWrite + Unpin>(
     stream.write_all(&buf).await?;
     stream.flush().await?;
     Ok(())
+}
+
+fn extract_top_bytes(raw: &[u8], max_body_lines: usize) -> Vec<u8> {
+    let (hdr, body) = if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        (&raw[..pos + 4], &raw[pos + 4..])
+    } else if let Some(pos) = raw.windows(2).position(|w| w == b"\n\n") {
+        (&raw[..pos + 2], &raw[pos + 2..])
+    } else {
+        (raw, b"".as_slice())
+    };
+    let mut out = hdr.to_vec();
+    if max_body_lines == 0 || body.is_empty() {
+        return out;
+    }
+    let mut taken = 0usize;
+    let mut start = 0usize;
+    for (idx, &b) in body.iter().enumerate() {
+        if b == b'\n' {
+            out.extend_from_slice(&body[start..=idx]);
+            start = idx + 1;
+            taken += 1;
+            if taken >= max_body_lines {
+                break;
+            }
+        }
+    }
+    if taken < max_body_lines && start < body.len() {
+        out.extend_from_slice(&body[start..]);
+    }
+    out
 }
 
 async fn read_line<S: AsyncRead + Unpin>(

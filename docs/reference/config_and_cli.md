@@ -25,7 +25,7 @@ Unknown TOML keys are rejected strictly (`#[serde(deny_unknown_fields)]`). Top-l
 | `server.max_message_size_bytes`  | `usize`                | `36700160`                           | `MEGHADUTA__SERVER__MAX_MESSAGE_SIZE_BYTES` | 35 MiB ceiling (`SIZE`).                               |
 | `server.inactivity_timeout_secs` | `u64`                  | `30`                                 | -                                           | Per-read socket idle timeout.                          |
 | `server.max_connections`         | `usize`                | `1024`                               | -                                           | Global concurrency cap.                                |
-| `server.max_connections_per_ip`  | `usize`                | `32`                                 | -                                           | Per-IP concurrency cap.                                |
+| `server.max_connections_per_ip`  | `usize`                | `32`                                 | -                                           | Per-IP (IPv6 `/64`) concurrency cap.                   |
 | `smtp.relay_listen`              | `String`               | `"0.0.0.0:25"`                       | `MEGHADUTA__SMTP__RELAY_LISTEN`             | MX relay listener.                                     |
 | `smtp.submission_listen`         | `String`               | `"0.0.0.0:587"`                      | `MEGHADUTA__SMTP__SUBMISSION_LISTEN`        | `STARTTLS` submission.                                 |
 | `smtp.submissions_listen`        | `String`               | `"0.0.0.0:465"`                      | `MEGHADUTA__SMTP__SUBMISSIONS_LISTEN`       | Implicit TLS submission.                               |
@@ -72,3 +72,4 @@ Unknown TOML keys are rejected strictly (`#[serde(deny_unknown_fields)]`). Top-l
 |                     | `meghaduta-cli mailbox-list --maildir-root <PATH> [--sqlite-path <DB>] --user <USER> [--folder INBOX]`                      |
 |                     | `meghaduta-cli search-rebuild --maildir-root <PATH> [--sqlite-path <DB>] --index-path <DIR> --user <USER> [--folder INBOX]` |
 |                     | `meghaduta-cli search-query --index-path <DIR> --user <USER> [--folder <NAME>] --query <TEXT> [--limit 20]`                 |
+|                     | `meghaduta-cli migrate-users --maildir-root <PATH> [--sqlite-path <DB>]`                                                    |

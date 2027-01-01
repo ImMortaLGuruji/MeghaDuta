@@ -58,7 +58,7 @@ To make a write atomic and durable against `kill -9` or sudden power loss, Megha
 | **`mbox`** (one giant file per folder)  | Global file lock required            | Poor (flag edit / delete rewrites entire file) | Duplicate bytes                           | O(file size)        |
 | **`Maildir++`** (one file per message)  | Lockless `tmp -> new` delivery       | **Excellent** (atomic `rename(2)`)             | Zero dup via `MessageReference -> MailId` | O(N) directory scan |
 | **`Maildir++` + SQLite WAL (`v0.2.0`)** | ACID `BEGIN IMMEDIATE` + reader pool | **Excellent** (`synchronous = FULL`)           | Zero dup + SHA-256 `attachment_blobs`     | Indexed O(log N)    |
-| **PostgreSQL + S3 (`v0.3.0+`)**         | Multi-node cluster ACID              | **Excellent** (replicated WAL)                 | Foreign key + CAS object store            | Clustered scale     |
+| **PostgreSQL + S3 (`v0.6.0`)**          | Multi-node cluster ACID              | **Excellent** (replicated WAL)                 | Foreign key + CAS object store            | Clustered scale     |
 
 ### Why `mbox` Lost
 

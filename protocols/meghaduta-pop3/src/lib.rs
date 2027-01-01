@@ -99,6 +99,16 @@ mod tests {
                 message_count: count,
             })
         }
+        async fn insert_reference(
+            &self,
+            user: &str,
+            folder: &FolderId,
+            mail_id: MailId,
+            flags: FlagSet,
+        ) -> Result<MessageReference, DomainError> {
+            self.append_reference(user, folder, mail_id, flags).await
+        }
+
         async fn append_reference(
             &self,
             _user: &str,
@@ -249,6 +259,156 @@ mod tests {
             .list_references("alice", &FolderId::inbox())
             .await?
             .is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pop3_top_and_plaintext_auth_rejection() -> Result<(), Pop3Error> {
+        let repos = Arc::new(MemRepos::default());
+        let env = Envelope::new(
+            ReversePath::Null,
+            vec![ForwardPath::new(EmailAddress::parse("alice@example.org")?)],
+            Hostname::parse("mx.example.com")?,
+            100,
+        )?;
+        let mail = Mail::new(
+            env,
+            Message::from_bytes(Bytes::from_static(
+                b"From: bob@example.org\r\nSubject: Top\r\n\r\nline1\r\nline2\r\nline3\r\n",
+            )),
+        );
+        repos.store(&mail).await?;
+        repos
+            .append_reference("alice", &FolderId::inbox(), mail.id, FlagSet::new())
+            .await?;
+
+        let cfg = Pop3Config {
+            hostname: "pop3.meghaduta.test".to_string(),
+            inactivity_timeout: Duration::from_secs(5),
+            tls: None,
+            crypto_policy: CryptoPolicy::default(),
+        };
+
+        // Plaintext USER must be rejected when require_tls_for_auth = true
+        let mut s_plain = Pop3Session::new(
+            cfg.clone(),
+            false,
+            repos.clone(),
+            repos.clone(),
+            Arc::new(TestAuth),
+            Pop3LockManager::new(),
+        );
+        let (mut cp, mut svp) = tokio::io::duplex(4096);
+        let tp = tokio::spawn(async move { s_plain.run(&mut svp).await });
+        let (rp, mut wp) = tokio::io::split(&mut cp);
+        let mut lp = BufReader::new(rp).lines();
+        let _ = lp.next_line().await?;
+        wp.write_all(b"USER alice\r\n").await?;
+        assert!(lp
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .contains("[PRIVACYREQUIRED]"));
+        wp.write_all(b"QUIT\r\n").await?;
+        let _ = tp.await;
+
+        // TLS session supports CAPA (TOP) and TOP 1 1 returns headers + 1 body line only
+        let mut s_tls = Pop3Session::new(
+            cfg,
+            true,
+            repos.clone(),
+            repos,
+            Arc::new(TestAuth),
+            Pop3LockManager::new(),
+        );
+        let (mut ct, mut svt) = tokio::io::duplex(4096);
+        let tt = tokio::spawn(async move { s_tls.run(&mut svt).await });
+        let (rt, mut wt) = tokio::io::split(&mut ct);
+        let mut lt = BufReader::new(rt).lines();
+        let _ = lt.next_line().await?;
+        wt.write_all(b"CAPA\r\n").await?;
+        let mut capa = String::new();
+        loop {
+            let l = lt.next_line().await?.unwrap_or_default();
+            if l == "." {
+                break;
+            }
+            capa.push_str(&l);
+            capa.push(' ');
+        }
+        assert!(capa.contains("TOP"));
+
+        wt.write_all(b"USER alice\r\n").await?;
+        let _ = lt.next_line().await?;
+        wt.write_all(b"PASS secret\r\n").await?;
+        let _ = lt.next_line().await?;
+        wt.write_all(b"TOP 1 1\r\n").await?;
+        assert!(lt.next_line().await?.unwrap_or_default().starts_with("+OK"));
+        let mut top_lines = Vec::new();
+        loop {
+            let l = lt.next_line().await?.unwrap_or_default();
+            if l == "." {
+                break;
+            }
+            top_lines.push(l);
+        }
+        assert!(top_lines.iter().any(|l| l == "line1"));
+        assert!(!top_lines.iter().any(|l| l == "line2"));
+
+        wt.write_all(b"QUIT\r\n").await?;
+        let _ = lt.next_line().await?;
+        let _ = tt.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pop3_throttles_failed_logins_and_lowercases_user() -> Result<(), Pop3Error> {
+        let repos = Arc::new(MemRepos::default());
+        let throttle = meghaduta_security::LoginThrottle::new(2, Duration::from_secs(60));
+        let cfg = Pop3Config {
+            hostname: "pop3.meghaduta.test".to_string(),
+            inactivity_timeout: Duration::from_secs(5),
+            tls: None,
+            crypto_policy: CryptoPolicy::default(),
+        };
+        let mut session = Pop3Session::new(
+            cfg,
+            true,
+            repos.clone(),
+            repos,
+            Arc::new(TestAuth),
+            Pop3LockManager::new(),
+        )
+        .with_login_throttle(throttle.clone());
+
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let server_task = tokio::spawn(async move { session.run(&mut server).await });
+        let (r, mut w) = tokio::io::split(&mut client);
+        let mut lines = BufReader::new(r).lines();
+        let _ = lines.next_line().await?;
+        w.write_all(b"USER ALICE\r\n").await?;
+        let _ = lines.next_line().await?;
+        w.write_all(b"PASS wrong1\r\n").await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .contains("[AUTH]"));
+        w.write_all(b"PASS wrong2\r\n").await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .contains("[AUTH]"));
+        w.write_all(b"PASS secret\r\n").await?;
+        assert!(lines
+            .next_line()
+            .await?
+            .unwrap_or_default()
+            .contains("Too many failed attempts"));
+        assert!(throttle.is_locked("alice"));
+        w.write_all(b"QUIT\r\n").await?;
+        let _ = server_task.await;
         Ok(())
     }
 }

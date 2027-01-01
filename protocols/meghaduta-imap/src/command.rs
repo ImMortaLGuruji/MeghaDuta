@@ -1,4 +1,5 @@
-//! RFC 9051 IMAP4rev2 tagged command parser.
+//! RFC 9051 IMAP4rev2 tagged command parser (including folder mutations,
+//! `APPEND`, `COPY`, `MOVE`, `STATUS`, `NAMESPACE`, and `UID EXPUNGE`).
 
 use meghaduta_domain::Flag;
 use secrecy::SecretString;
@@ -61,6 +62,32 @@ impl SequenceRange {
     }
 }
 
+/// Comma-separated IMAP sequence or UID set (e.g., `1,3:5,9:*`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SequenceSet(pub Vec<SequenceRange>);
+
+impl SequenceSet {
+    /// Parses a comma-separated sequence set string.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let mut ranges = Vec::new();
+        for part in raw.trim().split(',') {
+            ranges.push(SequenceRange::parse(part)?);
+        }
+        if ranges.is_empty() {
+            None
+        } else {
+            Some(Self(ranges))
+        }
+    }
+
+    /// Returns `true` if `val` falls inside any range in this set given `max_val`.
+    #[must_use]
+    pub fn contains(&self, val: u32, max_val: u32) -> bool {
+        self.0.iter().any(|r| r.contains(val, max_val))
+    }
+}
+
 /// `STORE` flag mutation mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreAction {
@@ -72,7 +99,7 @@ pub enum StoreAction {
     Remove,
 }
 
-/// Supported RFC 9051 / RFC 2177 IMAP4rev2 commands.
+/// Supported RFC 9051 / RFC 2177 / RFC 6851 / RFC 7162 IMAP4rev2 commands.
 #[derive(Debug)]
 pub enum ImapCommand {
     /// `CAPABILITY`
@@ -81,6 +108,10 @@ pub enum ImapCommand {
     Noop,
     /// `LOGOUT`
     Logout,
+    /// `NAMESPACE` (RFC 2342)
+    Namespace,
+    /// `ENABLE <capability>...` (RFC 5161)
+    Enable(Vec<String>),
     /// `LOGIN <username> <password>`
     Login {
         /// Account username.
@@ -92,19 +123,50 @@ pub enum ImapCommand {
     List {
         /// Reference name.
         reference: String,
-        /// Mailbox pattern.
+        /// Mailbox pattern (`*`, `%`).
         mailbox: String,
+    },
+    /// `CREATE <mailbox>`
+    Create(String),
+    /// `DELETE <mailbox>`
+    Delete(String),
+    /// `RENAME <old> <new>`
+    Rename {
+        /// Source mailbox name.
+        from: String,
+        /// Target mailbox name.
+        to: String,
+    },
+    /// `SUBSCRIBE <mailbox>`
+    Subscribe(String),
+    /// `UNSUBSCRIBE <mailbox>`
+    Unsubscribe(String),
+    /// `STATUS <mailbox> (<items>)`
+    Status {
+        /// Target mailbox name.
+        mailbox: String,
+        /// Requested status items (uppercase).
+        items: String,
     },
     /// `SELECT <mailbox>` (read-write)
     Select(String),
     /// `EXAMINE <mailbox>` (read-only)
     Examine(String),
+    /// `APPEND <mailbox> [(<flags>)] {<size>}`
+    Append {
+        /// Destination mailbox name.
+        mailbox: String,
+        /// Initial flags to set on the appended message.
+        flags: Vec<Flag>,
+        /// Exact literal byte count to read following continuation `+`.
+        size: usize,
+    },
     /// `FETCH` or `UID FETCH`
     Fetch {
         /// `true` when invoked as `UID FETCH`.
         uid_mode: bool,
-        /// Sequence or UID range.
-        range: SequenceRange,
+        /// Sequence or UID set.
+        range: SequenceSet,
         /// Requested data items string (e.g., `(FLAGS UID BODY[])`).
         items: String,
     },
@@ -112,8 +174,8 @@ pub enum ImapCommand {
     Store {
         /// `true` when invoked as `UID STORE`.
         uid_mode: bool,
-        /// Sequence or UID range.
-        range: SequenceRange,
+        /// Sequence or UID set.
+        range: SequenceSet,
         /// Replace, Add, or Remove.
         action: StoreAction,
         /// Suppress untagged `* FETCH` responses (`.SILENT`).
@@ -121,15 +183,35 @@ pub enum ImapCommand {
         /// Target flags.
         flags: Vec<Flag>,
     },
+    /// `COPY` or `UID COPY`
+    Copy {
+        /// `true` when invoked as `UID COPY`.
+        uid_mode: bool,
+        /// Sequence or UID set.
+        range: SequenceSet,
+        /// Destination mailbox name.
+        mailbox: String,
+    },
+    /// `MOVE` or `UID MOVE` (RFC 6851)
+    Move {
+        /// `true` when invoked as `UID MOVE`.
+        uid_mode: bool,
+        /// Sequence or UID set.
+        range: SequenceSet,
+        /// Destination mailbox name.
+        mailbox: String,
+    },
     /// `SEARCH <criteria>`
     Search {
         /// `true` when invoked as `UID SEARCH`.
         uid_mode: bool,
-        /// Search criteria token (`ALL`, `UNSEEN`, `SEEN`, `FLAGGED`).
+        /// Search criteria string (supports full boolean AST).
         criteria: String,
     },
     /// `EXPUNGE`
     Expunge,
+    /// `UID EXPUNGE <uid-set>` (RFC 4315 / RFC 9051)
+    UidExpunge(SequenceSet),
     /// `IDLE` (RFC 2177)
     Idle,
     /// `CLOSE`
@@ -168,9 +250,16 @@ impl TaggedCommand {
             "CAPABILITY" => ImapCommand::Capability,
             "NOOP" => ImapCommand::Noop,
             "LOGOUT" => ImapCommand::Logout,
+            "NAMESPACE" => ImapCommand::Namespace,
             "EXPUNGE" => ImapCommand::Expunge,
             "IDLE" => ImapCommand::Idle,
             "CLOSE" => ImapCommand::Close,
+            "ENABLE" => ImapCommand::Enable(
+                args_raw
+                    .split_whitespace()
+                    .map(str::to_ascii_uppercase)
+                    .collect(),
+            ),
             "LOGIN" => {
                 let (u, p) = args_raw.split_once(' ').ok_or(ParseImapError::BadSyntax(
                     "LOGIN requires user and password",
@@ -189,20 +278,65 @@ impl TaggedCommand {
                     mailbox: unquote(m.trim()),
                 }
             }
+            "CREATE" => {
+                if args_raw.is_empty() {
+                    return Err(ParseImapError::BadSyntax("CREATE requires mailbox"));
+                }
+                ImapCommand::Create(unquote(args_raw))
+            }
+            "DELETE" => {
+                if args_raw.is_empty() {
+                    return Err(ParseImapError::BadSyntax("DELETE requires mailbox"));
+                }
+                ImapCommand::Delete(unquote(args_raw))
+            }
+            "RENAME" => {
+                let (from, to) = args_raw.split_once(' ').ok_or(ParseImapError::BadSyntax(
+                    "RENAME requires source and target mailboxes",
+                ))?;
+                ImapCommand::Rename {
+                    from: unquote(from),
+                    to: unquote(to.trim()),
+                }
+            }
+            "SUBSCRIBE" => {
+                if args_raw.is_empty() {
+                    return Err(ParseImapError::BadSyntax("SUBSCRIBE requires mailbox"));
+                }
+                ImapCommand::Subscribe(unquote(args_raw))
+            }
+            "UNSUBSCRIBE" => {
+                if args_raw.is_empty() {
+                    return Err(ParseImapError::BadSyntax("UNSUBSCRIBE requires mailbox"));
+                }
+                ImapCommand::Unsubscribe(unquote(args_raw))
+            }
+            "STATUS" => {
+                let (mb, items) = args_raw.split_once(' ').ok_or(ParseImapError::BadSyntax(
+                    "STATUS requires mailbox and items",
+                ))?;
+                ImapCommand::Status {
+                    mailbox: unquote(mb),
+                    items: items.trim().to_ascii_uppercase(),
+                }
+            }
             "SELECT" => {
                 if args_raw.is_empty() {
                     return Err(ParseImapError::BadSyntax("SELECT requires mailbox"));
                 }
-                ImapCommand::Select(unquote(args_raw))
+                ImapCommand::Select(parse_mailbox_arg(args_raw))
             }
             "EXAMINE" => {
                 if args_raw.is_empty() {
                     return Err(ParseImapError::BadSyntax("EXAMINE requires mailbox"));
                 }
-                ImapCommand::Examine(unquote(args_raw))
+                ImapCommand::Examine(parse_mailbox_arg(args_raw))
             }
+            "APPEND" => parse_append(args_raw)?,
             "FETCH" => parse_fetch(false, args_raw)?,
             "STORE" => parse_store(false, args_raw)?,
+            "COPY" => parse_copy_move(false, false, args_raw)?,
+            "MOVE" => parse_copy_move(false, true, args_raw)?,
             "SEARCH" => ImapCommand::Search {
                 uid_mode: false,
                 criteria: args_raw.to_string(),
@@ -214,6 +348,14 @@ impl TaggedCommand {
                 match sub_raw.to_ascii_uppercase().as_str() {
                     "FETCH" => parse_fetch(true, sub_args.trim())?,
                     "STORE" => parse_store(true, sub_args.trim())?,
+                    "COPY" => parse_copy_move(true, false, sub_args.trim())?,
+                    "MOVE" => parse_copy_move(true, true, sub_args.trim())?,
+                    "EXPUNGE" => {
+                        let range = SequenceSet::parse(sub_args.trim()).ok_or(
+                            ParseImapError::BadSyntax("invalid UID EXPUNGE sequence set"),
+                        )?;
+                        ImapCommand::UidExpunge(range)
+                    }
                     "SEARCH" => ImapCommand::Search {
                         uid_mode: true,
                         criteria: sub_args.trim().to_string(),
@@ -231,12 +373,105 @@ impl TaggedCommand {
     }
 }
 
+fn parse_mailbox_arg(args: &str) -> String {
+    let trimmed = args.trim();
+    if let Some(after_quote) = trimmed.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = after_quote.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(esc) = chars.next() {
+                    out.push(esc);
+                }
+            } else if c == '"' {
+                break;
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    } else {
+        trimmed
+            .split_whitespace()
+            .next()
+            .unwrap_or(trimmed)
+            .to_string()
+    }
+}
+
+fn parse_append(args: &str) -> Result<ImapCommand, ParseImapError> {
+    let (mb_raw, rest) = args.split_once(' ').ok_or(ParseImapError::BadSyntax(
+        "APPEND requires mailbox and literal size",
+    ))?;
+    let mailbox = unquote(mb_raw);
+    let rest_trim = rest.trim();
+    let (flags, after_flags) = if rest_trim.starts_with('(') {
+        let close = rest_trim
+            .find(')')
+            .ok_or(ParseImapError::BadSyntax("unclosed APPEND flag list"))?;
+        let flags = parse_flag_list(&rest_trim[..=close]);
+        (flags, rest_trim[close + 1..].trim())
+    } else {
+        (Vec::new(), rest_trim)
+    };
+    // Skip optional RFC 9051 §6.3.11 quoted date-time argument.
+    let size_part = if let Some(after_open) = after_flags.strip_prefix('"') {
+        let close = after_open
+            .find('"')
+            .ok_or(ParseImapError::BadSyntax("unclosed APPEND date-time"))?;
+        after_open[close + 1..].trim()
+    } else {
+        after_flags
+    };
+    let lit = size_part
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .ok_or(ParseImapError::BadSyntax(
+            "APPEND requires {<size>} literal",
+        ))?;
+    let lit_clean = lit.strip_suffix('+').unwrap_or(lit);
+    let size = lit_clean
+        .parse::<usize>()
+        .map_err(|_| ParseImapError::BadSyntax("invalid APPEND literal size"))?;
+    Ok(ImapCommand::Append {
+        mailbox,
+        flags,
+        size,
+    })
+}
+
+fn parse_copy_move(
+    uid_mode: bool,
+    is_move: bool,
+    args: &str,
+) -> Result<ImapCommand, ParseImapError> {
+    let (seq, mb) = args.split_once(' ').ok_or(ParseImapError::BadSyntax(
+        "COPY/MOVE requires sequence and mailbox",
+    ))?;
+    let range = SequenceSet::parse(seq)
+        .ok_or(ParseImapError::BadSyntax("invalid COPY/MOVE sequence set"))?;
+    let mailbox = unquote(mb.trim());
+    if is_move {
+        Ok(ImapCommand::Move {
+            uid_mode,
+            range,
+            mailbox,
+        })
+    } else {
+        Ok(ImapCommand::Copy {
+            uid_mode,
+            range,
+            mailbox,
+        })
+    }
+}
+
 fn parse_fetch(uid_mode: bool, args: &str) -> Result<ImapCommand, ParseImapError> {
     let (seq, items) = args.split_once(' ').ok_or(ParseImapError::BadSyntax(
         "FETCH requires sequence and items",
     ))?;
     let range =
-        SequenceRange::parse(seq).ok_or(ParseImapError::BadSyntax("invalid FETCH sequence set"))?;
+        SequenceSet::parse(seq).ok_or(ParseImapError::BadSyntax("invalid FETCH sequence set"))?;
     Ok(ImapCommand::Fetch {
         uid_mode,
         range,
@@ -257,7 +492,7 @@ fn parse_store(uid_mode: bool, args: &str) -> Result<ImapCommand, ParseImapError
         .ok_or(ParseImapError::BadSyntax("STORE requires flag list"))?;
 
     let range =
-        SequenceRange::parse(seq).ok_or(ParseImapError::BadSyntax("invalid STORE sequence set"))?;
+        SequenceSet::parse(seq).ok_or(ParseImapError::BadSyntax("invalid STORE sequence set"))?;
     let upper_mode = mode_str.to_ascii_uppercase();
     let silent = upper_mode.ends_with(".SILENT");
     let action = if upper_mode.starts_with("+FLAGS") {

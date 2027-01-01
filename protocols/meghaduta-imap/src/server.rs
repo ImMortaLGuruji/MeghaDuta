@@ -7,7 +7,7 @@ use meghaduta_domain::{MailEventPayload, MailRepository, MailboxRepository};
 use meghaduta_events::EventBus;
 use meghaduta_networking::{NetworkListener, NetworkingError};
 use meghaduta_search::SearchIndex;
-use meghaduta_security::AuthVerifier;
+use meghaduta_security::{AuthVerifier, LoginThrottle};
 
 use crate::session::{ImapConfig, ImapSession};
 use crate::ImapError;
@@ -18,6 +18,7 @@ pub struct ImapServer {
     mail_repo: Arc<dyn MailRepository>,
     mailbox_repo: Arc<dyn MailboxRepository>,
     auth_verifier: Arc<dyn AuthVerifier>,
+    login_throttle: LoginThrottle,
     event_bus: EventBus<MailEventPayload>,
     search_index: Option<Arc<dyn SearchIndex>>,
     idle_poll_interval: Duration,
@@ -38,6 +39,7 @@ impl ImapServer {
             mail_repo,
             mailbox_repo,
             auth_verifier,
+            login_throttle: LoginThrottle::default(),
             event_bus,
             search_index: None,
             idle_poll_interval: Duration::from_secs(2),
@@ -71,6 +73,7 @@ impl ImapServer {
                     let mail_repo = Arc::clone(&self.mail_repo);
                     let mailbox_repo = Arc::clone(&self.mailbox_repo);
                     let auth = Arc::clone(&self.auth_verifier);
+                    let throttle = self.login_throttle.clone();
                     let bus = self.event_bus.clone();
                     let search_index = self.search_index.clone();
                     let idle_poll = self.idle_poll_interval;
@@ -86,6 +89,8 @@ impl ImapServer {
                                 Arc::clone(&auth),
                                 bus.clone(),
                             )
+                            .with_login_throttle(throttle.clone())
+                            .with_peer_ip(peer.ip())
                             .with_idle_poll_interval(idle_poll);
                             if let Some(ref idx) = search_index {
                                 s = s.with_search_index(Arc::clone(idx));

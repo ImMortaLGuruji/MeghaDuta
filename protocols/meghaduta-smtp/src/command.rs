@@ -27,6 +27,8 @@ pub enum SmtpCommand {
     },
     /// `RCPT TO:<forward-path>`
     RcptTo(ForwardPath),
+    /// `RCPT TO:<Postmaster>` without a domain (RFC 5321 4.1.1.3).
+    RcptPostmaster,
     /// `DATA`
     Data,
     /// `RSET`
@@ -169,6 +171,9 @@ fn parse_rcpt_to(arg: &str, smtp_utf8: bool) -> Result<SmtpCommand, ParseCommand
     let path_token = after_colon.split_whitespace().next().unwrap_or("");
     let inner = strip_angle_brackets(path_token)
         .ok_or(ParseCommandError::SyntaxError("RCPT TO requires <...>"))?;
+    if inner.eq_ignore_ascii_case("postmaster") {
+        return Ok(SmtpCommand::RcptPostmaster);
+    }
 
     let addr = if smtp_utf8 {
         EmailAddress::parse_smtputf8(inner)

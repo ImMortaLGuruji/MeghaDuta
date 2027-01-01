@@ -22,6 +22,7 @@ pub mod mailbox;
 pub mod metadata;
 pub mod ports;
 pub mod processor;
+pub mod sieve;
 pub mod value_objects;
 
 pub use arc::{ArcChainValidation, ArcSealer, ArcValidationResult, ArcValidator};
@@ -45,6 +46,11 @@ pub use ports::{
     MailboxLockRepository, MailboxRepository, MetadataRepository, MxRecord,
 };
 pub use processor::{MailProcessor, ProcessingContext, ProcessorOutcome, ProcessorOutput};
+pub use sieve::{
+    is_auto_reply_suppressed, parse_sieve, SieveAction, SieveAddressPart, SieveEvaluation,
+    SieveMatch, SieveRule, SieveScript, SieveTest, VacationRecord, VacationTracker,
+    MAX_SIEVE_DEPTH, MAX_SIEVE_REDIRECTS, MAX_SIEVE_RULES, MAX_SIEVE_SCRIPT_BYTES,
+};
 pub use value_objects::{
     EmailAddress, ForwardPath, Hostname, ReversePath, MAX_DOMAIN_LEN, MAX_LOCAL_PART_LEN,
 };

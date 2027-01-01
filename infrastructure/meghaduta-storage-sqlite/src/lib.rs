@@ -292,4 +292,57 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn sqlite_canonicalizes_users_deduplicates_and_migrates(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("meghaduta_sqlite_mig_{}", MailId::new()));
+        let db_path = dir.join("state.db");
+        let db = SqliteDatabase::open(&db_path)?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&db_path)?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "sqlite DB file must be 0600");
+        }
+
+        let repo = SqliteMailboxRepository::new(db.clone());
+        let inbox = FolderId::inbox();
+        let m1 = MailId::new();
+        let m2 = MailId::new();
+        let r1 = repo
+            .append_reference("Alice", &inbox, m1, FlagSet::new())
+            .await?;
+        let r1_dup = repo
+            .append_reference("alice", &inbox, m1, FlagSet::new())
+            .await?;
+        assert_eq!(r1.uid, r1_dup.uid);
+        assert_eq!(repo.list_references("ALICE", &inbox).await?.len(), 1);
+
+        // Insert a legacy mixed-case row directly and verify migrate_uppercase_users merges it.
+        db.write(move |conn| {
+            conn.execute(
+                "INSERT INTO folders (user, folder, uid_validity, next_uid) VALUES ('Alice', 'INBOX', 1, 2)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO message_references (user, folder, uid, mail_id, flags_json, labels_json, received_at)
+                 VALUES ('Alice', 'INBOX', 1, ?1, '[]', '[]', '2026-12-30T00:00:00Z')",
+                rusqlite::params![m2.to_string()],
+            )?;
+            Ok(())
+        })
+        .await?;
+
+        let moved = repo.migrate_uppercase_users().await?;
+        assert_eq!(moved, 1);
+        let all = repo.list_references("alice", &inbox).await?;
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().any(|r| r.mail_id == m1));
+        assert!(all.iter().any(|r| r.mail_id == m2));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

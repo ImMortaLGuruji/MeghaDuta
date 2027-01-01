@@ -1,0 +1,60 @@
+services:
+  smtpd:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: ["smtpd", "--config", "/etc/meghaduta/config.toml"]
+    volumes:
+      - ./config.toml:/etc/meghaduta/config.toml:ro
+      - ./secrets:/etc/meghaduta/secrets:ro
+      - meghaduta-data:/var/mail/meghaduta
+      - meghaduta-spool:/var/spool/meghaduta
+    ports:
+      - "2525:25"
+      - "2587:587"
+      - "2465:465"
+    stop_signal: SIGTERM
+
+  imapd:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: ["imapd", "--config", "/etc/meghaduta/config.toml"]
+    volumes:
+      - ./config.toml:/etc/meghaduta/config.toml:ro
+      - ./secrets:/etc/meghaduta/secrets:ro
+      - meghaduta-data:/var/mail/meghaduta
+      - meghaduta-spool:/var/spool/meghaduta
+    ports:
+      - "2993:993"
+    stop_signal: SIGTERM
+
+  pop3d:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: ["pop3d", "--config", "/etc/meghaduta/config.toml"]
+    volumes:
+      - ./config.toml:/etc/meghaduta/config.toml:ro
+      - ./secrets:/etc/meghaduta/secrets:ro
+      - meghaduta-data:/var/mail/meghaduta
+      - meghaduta-spool:/var/spool/meghaduta
+    ports:
+      - "2995:995"
+    stop_signal: SIGTERM
+
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: ["worker", "--config", "/etc/meghaduta/config.toml"]
+    volumes:
+      - ./config.toml:/etc/meghaduta/config.toml:ro
+      - ./secrets:/etc/meghaduta/secrets:ro
+      - meghaduta-data:/var/mail/meghaduta
+      - meghaduta-spool:/var/spool/meghaduta
+    stop_signal: SIGTERM
+
+volumes:
+  meghaduta-data:
+  meghaduta-spool:

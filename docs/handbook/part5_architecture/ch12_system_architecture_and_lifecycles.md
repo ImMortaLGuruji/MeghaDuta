@@ -122,7 +122,7 @@ Notice the **fail-closed `451 4.3.0`** rule: `250 OK` is emitted _only_ after **
      - `meghaduta.db` WAL-mode SQLite (ACID mailbox, metadata, queue leases, deliveries, attachment refs, POP3 locks).
      - `search_index/` Tantivy projection (`worker` writes, `imapd` searches).
      - Cross-process `IDLE` wakeup via `ImapSession` `(count, max_uid)` watermark polling (`2s` default).
-3. **Future Clustered Scale (`v0.3.0+`):**
+3. **Future Clustered Scale (`v0.6.0`):**
    - Swap Layer 5 SQLite for `meghaduta-storage-postgres` and enable `DagScheduler` parallel waves without modifying domain or protocol crates.
 
 ---

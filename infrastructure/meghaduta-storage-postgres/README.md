@@ -2,7 +2,7 @@
 
 **Architectural layer:** Infrastructure Adapter (Layer 5)  
 **Workspace path:** `infrastructure/meghaduta-storage-postgres/`  
-**Status:** Stub (planned Phase 3: v0.3.0+)
+**Status:** Stub (planned v0.6.0)
 
 Placeholder crate reserving the Layer 5 adapter for clustered PostgreSQL repositories.
 
@@ -18,7 +18,7 @@ See `src/` for full rustdoc documentation and the companion guide: [Ch 15 - Wire
 
 ## Dependencies
 
-- **Runtime dependencies (from `Cargo.toml`):** `thiserror`, `async-trait`
+- **Runtime dependencies (from `Cargo.toml`):** `thiserror`
 - **MUST NOT depend on:** other `infrastructure/*`, `protocols/*`, `apps/*`
 
 ---

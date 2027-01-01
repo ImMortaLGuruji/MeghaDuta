@@ -175,6 +175,121 @@ pub trait AuthVerifier: Send + Sync {
         password: &SecretString,
         is_tls_active: bool,
     ) -> Result<(), SecurityError>;
+
+    /// Returns `true` if `username` exists in this credential store.
+    ///
+    /// Used on SMTP ingress to reject unknown local recipients with `550 5.1.1`.
+    /// Minimal test stubs default to `true`.
+    fn user_exists(&self, _username: &str) -> bool {
+        true
+    }
+}
+
+/// Shared failed-login throttle preventing credential stuffing and password guessing
+/// across concurrent IMAP/POP3 sessions.
+#[derive(Debug, Clone)]
+pub struct LoginThrottle {
+    max_failures: u32,
+    lockout_duration: std::time::Duration,
+    max_entries: usize,
+    entries: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<String, (u32, std::time::Instant)>>,
+    >,
+}
+
+impl Default for LoginThrottle {
+    fn default() -> Self {
+        Self::new(5, std::time::Duration::from_secs(60))
+    }
+}
+
+impl LoginThrottle {
+    /// Creates a new [`LoginThrottle`] locking keys for `lockout_duration` after `max_failures`.
+    #[must_use]
+    pub fn new(max_failures: u32, lockout_duration: std::time::Duration) -> Self {
+        Self {
+            max_failures: max_failures.max(1),
+            lockout_duration,
+            max_entries: 16_384,
+            entries: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        }
+    }
+
+    /// Builds a throttle key from the client network and username, so that one client cannot
+    /// lock a user out for everyone else. IPv6 clients are grouped by `/64`.
+    #[must_use]
+    pub fn key(peer: Option<std::net::IpAddr>, username: &str) -> String {
+        use std::net::{IpAddr, Ipv6Addr};
+        let user = username.to_ascii_lowercase();
+        let peer = peer.map(|ip| match ip {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(
+                || {
+                    let s = v6.segments();
+                    IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+                },
+                IpAddr::V4,
+            ),
+            v4 @ IpAddr::V4(_) => v4,
+        });
+        match peer {
+            Some(ip) => format!("{ip} {user}"),
+            None => user,
+        }
+    }
+
+    /// Returns `true` if `key` is currently locked out due to excessive failures.
+    #[must_use]
+    pub fn is_locked(&self, key: &str) -> bool {
+        let now = std::time::Instant::now();
+        let norm = key.to_ascii_lowercase();
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(&(count, last)) = guard.get(&norm) {
+            if now.saturating_duration_since(last) >= self.lockout_duration {
+                guard.remove(&norm);
+                return false;
+            }
+            return count >= self.max_failures;
+        }
+        false
+    }
+
+    /// Records a failed login attempt for `key` and returns `true` if the key is now locked.
+    pub fn record_failure(&self, key: &str) -> bool {
+        let now = std::time::Instant::now();
+        let norm = key.to_ascii_lowercase();
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.len() >= self.max_entries && !guard.contains_key(&norm) {
+            let cutoff = self.lockout_duration;
+            guard.retain(|_, (_, ts)| now.saturating_duration_since(*ts) < cutoff);
+            if guard.len() >= self.max_entries {
+                guard.clear();
+            }
+        }
+        let entry = guard.entry(norm).or_insert((0, now));
+        if now.saturating_duration_since(entry.1) >= self.lockout_duration {
+            entry.0 = 1;
+        } else {
+            entry.0 = entry.0.saturating_add(1);
+        }
+        entry.1 = now;
+        entry.0 >= self.max_failures
+    }
+
+    /// Clears recorded failures for `key` after a successful login.
+    pub fn record_success(&self, key: &str) {
+        let norm = key.to_ascii_lowercase();
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.remove(&norm);
+    }
 }
 
 /// File-backed Argon2id [`AuthVerifier`] reading `username:phc_hash` lines.
@@ -258,16 +373,47 @@ impl FileAuthVerifier {
         lines.push(format!("{}:{hash}", username.to_ascii_lowercase()));
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| SecurityError::HashingFailed(e.to_string()))?;
+                let mut to_create = Vec::new();
+                let mut cur = parent;
+                while !cur.exists() {
+                    to_create.push(cur.to_path_buf());
+                    match cur.parent() {
+                        Some(p) if !p.as_os_str().is_empty() => cur = p,
+                        _ => break,
+                    }
+                }
+                for p in to_create.into_iter().rev() {
+                    std::fs::create_dir(&p)
+                        .map_err(|e| SecurityError::HashingFailed(e.to_string()))?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700))
+                            .map_err(|e| SecurityError::HashingFailed(e.to_string()))?;
+                    }
+                }
             }
         }
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("users");
         let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
         {
             use std::io::Write;
-            let mut file = std::fs::File::create(&tmp_path)
+            let mut opts = std::fs::OpenOptions::new();
+            opts.create(true).write(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts
+                .open(&tmp_path)
                 .map_err(|e| SecurityError::HashingFailed(e.to_string()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| SecurityError::HashingFailed(e.to_string()))?;
+            }
             file.write_all((lines.join("\n") + "\n").as_bytes())
                 .map_err(|e| SecurityError::HashingFailed(e.to_string()))?;
             file.sync_all()
@@ -296,6 +442,10 @@ impl AuthVerifier for FileAuthVerifier {
             let _ = self.hasher.verify_password(password, &self.dummy_hash);
             Err(SecurityError::AuthenticationFailed)
         }
+    }
+
+    fn user_exists(&self, username: &str) -> bool {
+        self.users.contains_key(&username.to_ascii_lowercase())
     }
 }
 
@@ -346,5 +496,41 @@ mod tests {
         assert_eq!(raw, [0u8; 9]);
         assert!(constant_time_eq(b"abc", b"abc"));
         assert!(!constant_time_eq(b"abc", b"abd"));
+    }
+
+    #[test]
+    fn login_throttle_locks_and_resets_and_users_file_is_private() -> Result<(), SecurityError> {
+        let throttle = LoginThrottle::new(3, std::time::Duration::from_secs(60));
+        assert!(!throttle.is_locked("Alice"));
+        assert!(!throttle.record_failure("Alice"));
+        assert!(!throttle.record_failure("alice"));
+        assert!(throttle.record_failure("ALICE"));
+        assert!(throttle.is_locked("alice"));
+        throttle.record_success("alice");
+        assert!(!throttle.is_locked("alice"));
+
+        let path = std::env::temp_dir().join(format!("meghaduta_users_{}.db", std::process::id()));
+        FileAuthVerifier::upsert_user_file(
+            &path,
+            "Alice",
+            &SecretString::from("pw123".to_string()),
+        )?;
+        let verifier = FileAuthVerifier::load(&path, CryptoPolicy::default())?;
+        assert!(verifier.user_exists("alice"));
+        assert!(verifier.user_exists("ALICE"));
+        assert!(!verifier.user_exists("nobody-xyz"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)
+                .map_err(|e| SecurityError::HashingFailed(e.to_string()))?
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "users.db must be 0600");
+        }
+        let _ = std::fs::remove_file(&path);
+        Ok(())
     }
 }

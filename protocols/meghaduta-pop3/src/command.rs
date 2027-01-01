@@ -23,6 +23,10 @@ pub enum Pop3Command {
     Rset,
     /// `UIDL [msg]`
     Uidl(Option<usize>),
+    /// `TOP <msg> <lines>` (RFC 1939 §7)
+    Top(usize, usize),
+    /// `STLS` (RFC 2595)
+    Stls,
     /// `CAPA`
     Capa,
     /// `QUIT`
@@ -99,6 +103,30 @@ impl Pop3Command {
                         .ok_or(ParsePop3Error::Syntax("invalid message number"))?;
                     Ok(Self::Uidl(Some(n)))
                 }
+            }
+            "TOP" => {
+                let (m_str, n_str) = arg_raw.split_once(' ').ok_or(ParsePop3Error::Syntax(
+                    "TOP requires message number and line count",
+                ))?;
+                let msg = m_str
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&v| v > 0)
+                    .ok_or(ParsePop3Error::Syntax(
+                        "TOP requires positive message number",
+                    ))?;
+                let lines = n_str
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| ParsePop3Error::Syntax("TOP requires non-negative line count"))?;
+                Ok(Self::Top(msg, lines))
+            }
+            "STLS" => {
+                if !arg_raw.is_empty() {
+                    return Err(ParsePop3Error::Syntax("STLS takes no arguments"));
+                }
+                Ok(Self::Stls)
             }
             "CAPA" => Ok(Self::Capa),
             "QUIT" => Ok(Self::Quit),

@@ -261,13 +261,15 @@ impl SqliteDatabase {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
+                ensure_dir_private_sync(parent)?;
             }
         }
 
         let mut writer = Connection::open(&path)?;
+        set_sqlite_files_private(&path)?;
         configure_writer_connection(&writer)?;
         run_migrations(&mut writer)?;
+        set_sqlite_files_private(&path)?;
 
         let pool_size = reader_pool_size.max(1);
         let mut readers = Vec::with_capacity(pool_size);
@@ -421,6 +423,64 @@ fn run_migrations(conn: &mut Connection) -> Result<(), SqliteStorageError> {
         rusqlite::params![CURRENT_SCHEMA_VERSION, now],
     )?;
     tx.commit()?;
+    Ok(())
+}
+
+/// Validates and canonicalizes a user identifier segment to lowercase ASCII.
+pub(crate) fn canonicalize_user(user: &str) -> Result<String, SqliteStorageError> {
+    validate_user_segment(user)?;
+    Ok(user.to_ascii_lowercase())
+}
+
+/// Ensures `dir` exists, setting mode `0700` on newly created directories and on `dir` itself
+/// without altering pre-existing system parent directories.
+fn ensure_dir_private_sync(dir: &Path) -> Result<(), SqliteStorageError> {
+    let mut to_create = Vec::new();
+    let mut cur = dir;
+    while !cur.exists() {
+        to_create.push(cur.to_path_buf());
+        match cur.parent() {
+            Some(p) if !p.as_os_str().is_empty() => cur = p,
+            _ => break,
+        }
+    }
+    for p in to_create.into_iter().rev() {
+        match std::fs::create_dir(&p) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700))?;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(SqliteStorageError::Io(err)),
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn set_sqlite_files_private(db_path: &Path) -> Result<(), SqliteStorageError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for candidate in [
+            db_path.to_path_buf(),
+            PathBuf::from(format!("{}-wal", db_path.display())),
+            PathBuf::from(format!("{}-shm", db_path.display())),
+        ] {
+            if candidate.exists() {
+                std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o600))?;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = db_path;
     Ok(())
 }
 

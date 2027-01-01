@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.4.0] - 2027-01-01
+
+### Added
+
+- **Extended `MailboxRepository` Port & Adapters (`mail/meghaduta-domain`, `meghaduta-storage-maildir`, `meghaduta-storage-sqlite`):**
+  - Added backwards-compatible default methods on `MailboxRepository` (`list_folders`, `delete_folder`, `rename_folder`, `expunge_uids`, `copy_reference`, `move_reference`) with full Maildir++ and SQLite WAL implementations while keeping SQLite schema `v2` unchanged.
+- **Full IMAP4rev2 (`protocols/meghaduta-imap`):**
+  - Added `CREATE`, `DELETE`, `RENAME`, `SUBSCRIBE`, `UNSUBSCRIBE`, `LIST` wildcards (`*`, `%`) with `SPECIAL-USE` (RFC 6154), `STATUS`, `NAMESPACE` (RFC 2342), `APPEND` (literal streaming up to 35 MiB with `APPENDUID`), `COPY`, `MOVE` (RFC 6851 with `COPYUID`), and `UID EXPUNGE` (RFC 4315).
+  - Added `fetch_fmt.rs` producing recursive `MimeTree`-backed `BODYSTRUCTURE`, `ENVELOPE`, `INTERNALDATE`, and dotted MIME section fetches (`BODY[1]`, `BODY[1.2]`, `BODY[HEADER.FIELDS (...)]`).
+  - Added `search_ast.rs` recursive-descent boolean `SEARCH` AST (`AND`, `OR`, `NOT`, nested parentheses, all flag combos, `HEADER`, `SINCE`/`BEFORE`/`ON`, `LARGER`/`SMALLER`, `UID`, `MODSEQ`) with depth limit `16` and Tantivy acceleration for simple text queries.
+  - Added in-session `CONDSTORE`/`QRESYNC` (`HIGHESTMODSEQ`, per-UID `MODSEQ`, and `* VANISHED <uids>` on expunge).
+- **POP3 Hardening (`protocols/meghaduta-pop3`):**
+  - Added `STLS` (RFC 2595) via `run_until_stls` / `run_after_stls` / `Pop3Server::serve_starttls`, `TOP <msg> <n>` (RFC 1939), and `-ERR [PRIVACYREQUIRED]` refusal on plaintext `USER` as well as `PASS`.
+- **Sandboxed Sieve (RFC 5228) & Vacation Responder (RFC 5230) (`mail/meghaduta-domain`, `apps/worker`):**
+  - Added `sieve.rs` with strict ceilings (`16 KiB`, depth `8`, `64` rules, `3` redirects), `if`/`elsif`/`else`, `header`, `address`, `size`, `exists`, `allof`/`anyof`/`not`, `keep`/`fileinto`/`discard`/`redirect`/`reject`/`stop`/`vacation`, RFC 5230/3834 loop suppression, and `VacationTracker` deduplication.
+  - Wired `<maildir_root>/users/<user>/default.sieve` evaluation into `worker`'s `RouteRecipientsTask`.
+- **Optional LMTP (RFC 2033) (`protocols/meghaduta-smtp`):**
+  - Added `LmtpSession` and `LmtpDeliverer` enforcing `LHLO` and returning individual per-recipient status lines after `DATA`.
+- **Handbook, Lab & ADR:**
+  - Added [Chapter 17 - Deep IMAP Synchronization, Sieve & LMTP](docs/handbook/part6_verification/ch17_deep_imap_sieve_and_lmtp.md), [Lab 8 - `imaptest`, Boolean Search & Sieve](docs/labs/lab_08_imaptest_and_sieve.md), and [ADR-019](docs/adr/ADR-019_imap4rev2_condstore_sieve_and_lmtp.md).
+
+### Fixed
+
+- **Review & Hardening Fixes:**
+  - IMAP `MOVE` into the current folder deleted the message and repeated `COPY` was a no-op; `COPY`/`MOVE` now use a non-deduplicating `insert_reference`.
+  - `migrate-users` deleted legacy subfolder mail and `default.sieve` when both spellings existed; it now merges every folder and moves the old directory to `migrated-users/`.
+  - Redirects, vacation replies and DSNs for local recipients were sent to the outbound relay; they are now queued locally, with `Delivered-To`/hop-count loop detection.
+  - Failed-login throttling is keyed by client network and user, and now covers SMTP `AUTH`.
+  - SMTP ingress now adds the mandatory `Received:` header and rejects messages with 100 or more hops.
+  - `postmaster` is always accepted (RFC 5321 4.5.1). Create a `postmaster` user to read that mailbox.
+  - Sieve scripts requiring unsupported extensions are rejected; vacation history persists across restarts; replies carry `Date` and `Message-ID`.
+  - Docker: fixed the duplicated entrypoint, pinned the builder to bookworm, and added the missing Compose config.
+  - Held exclusive cross-process OS advisory file locks (`std::fs::File::lock()` on `<folder>/.uidlist.lock`, Rust 1.89+) across all `.uidlist` read-modify-write operations in `meghaduta-storage-maildir`, preventing lost updates across processes.
+  - Canonicalized usernames to lowercase ASCII across delivery (`worker`), login (`imapd`, `pop3d`, `smtpd`), Maildir paths, and SQLite rows, and added `meghaduta-cli migrate-users` to merge legacy mixed-case mailboxes.
+  - Rejected unknown local SMTP recipients with `550 5.1.1 User unknown` via `AuthVerifier::user_exists` when a user credential store is loaded.
+  - Fixed Sieve parsing and execution: allowed top-level actions, fixed `implicit_keep`/`explicit_keep` semantics for `keep; fileinto` and `redirect`, wired `vacation_reply` delivery (`ReversePath::Null`, `Auto-Submitted: auto-replied`, `Precedence: bulk`), wired `reject` to emit RFC 3464 DSNs (suppressed for null senders), and propagated `redirect` save errors for retry.
+  - Restricted newly created Maildir directories, Tantivy index directory, and SQLite parent dirs to `0700` and created `users.db`, stored messages, envelopes, metadata, `.uidlist`, blobs, and SQLite DB files as `0600` on Unix.
+  - Added shared `LoginThrottle` failed-login rate limiting and 5-failure session disconnects to IMAP and POP3.
+  - Handled Unix `SIGTERM` alongside `Ctrl-C` across all four daemons (`smtpd`, `imapd`, `pop3d`, `worker`) so `worker` flushes Tantivy and runs supervisor shutdown on container/systemd stops.
+  - Deduplicated `append_reference` by `(user, folder, mail_id)` in both Maildir and SQLite adapters for retry idempotency, and logged `CRITICAL` error alerts when jobs enter dead-letter status.
+  - Normalized IPv6 addresses to `/64` prefixes (and IPv4-mapped IPv6 to IPv4) in `ConnectionLimiter`.
+  - Replaced the hand-written PEM/base64 decoder in `meghaduta-networking` with `rustls-pki-types::pem::PemObject`.
+  - Updated `rust-version = "1.90"` with a CI MSRV check job, updated `config.example.toml` to `v0.4.x`, removed unused `async-trait` from `meghaduta-storage-postgres`, and committed reproducible Docker/E2E/`imaptest` scripts under `docker/`.
+- **Live Docker E2E, `mutt` & Dovecot `imaptest` Hardening:**
+  - Added `TantivySearchIndex::open_read_only` (reloading segments on query without holding the writer lock) in `meghaduta-search` and wired it into `imapd` and `meghaduta-cli search-query`, resolving multi-process `LockBusy` contention with `worker`.
+  - Co-advertised `IMAP4rev1` alongside `IMAP4rev2` in `meghaduta-imap` for compatibility with Python `imaplib` and dual-rev clients.
+  - Returned tagged `{tag} BAD ...` responses on command syntax errors (RFC 9051), added required `resp-text` after `[UIDVALIDITY]`, `[UIDNEXT]`, `[HIGHESTMODSEQ]`, and `[COPYUID]`, returned `RECENT 0` when requested by `STATUS`, parsed trailing extension arguments on `SELECT`/`EXAMINE` (e.g., `(CONDSTORE)`), accepted optional quoted `date-time` on `APPEND`, added comma-separated `SequenceSet` parsing (`1,3:5,9:*`), implemented `ENABLE QRESYNC`, and gated `* VANISHED` behind `qresync_enabled` (RFC 7162 §3.2.10).
+  - Added OpenSSL RFC 8410 Ed25519 PKCS#8 v1 key loading fallback (`from_pkcs8_maybe_unchecked`) in `meghaduta-domain/src/dkim_signer.rs`.
+
+### Verified
+
+- Docker CI gates green: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), `RUSTFLAGS="-D warnings" cargo test --workspace` (96 passed, 0 failed, including two-process `.uidlist` locking), `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, and MSRV `cargo check --workspace --all-targets` on `rustc 1.90.0`.
+- Live Docker TCP/TLS E2E (`docker/e2e/run_e2e.sh`) passed (`smtpd`, `imapd`, `pop3d`, `worker`, `meghaduta-cli`, `swaks` TLS 1.3, `550 5.1.1` unknown recipient, `Alice`/`ALICE` canonicalization, `0600`/`0700` perms, `SIGTERM` clean exit, `imaplib`, `poplib`, Sieve routing, SQLite WAL `attachment_blobs`, concurrent `search-query`, offline `search-rebuild`), plus real `mutt` IMAPS (`rc=0`) and Dovecot `imaptest` (`docker/e2e/run_imaptest.sh`, `clients=2 secs=10`: 336 commands, 0 errors).
+
+---
+
 ## [0.3.0] - 2026-12-29
 
 ### Added

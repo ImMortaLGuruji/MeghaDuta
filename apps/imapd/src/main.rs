@@ -125,11 +125,12 @@ async fn main() -> anyhow::Result<()> {
     let mut server = ImapServer::new(imap_cfg, mail_repo, mailbox_repo, auth_verifier, event_bus);
     if cfg.storage.search_enabled {
         let idx_path = cfg.storage.effective_search_index_path();
-        let idx: Arc<dyn SearchIndex> =
-            Arc::new(TantivySearchIndex::open(&idx_path).with_context(|| {
+        let idx: Arc<dyn SearchIndex> = Arc::new(
+            TantivySearchIndex::open_read_only(&idx_path).with_context(|| {
                 format!("failed to open search index at {}", idx_path.display())
-            })?);
-        tracing::info!(search_index = %idx_path.display(), "imapd Tantivy search enabled");
+            })?,
+        );
+        tracing::info!(search_index = %idx_path.display(), "imapd Tantivy search enabled (read-only)");
         server = server.with_search_index(idx);
     }
     let limiter = ConnectionLimiter::new(
@@ -143,11 +144,34 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(addr = %listen_addr, "imapd listening");
     tokio::select! {
         res = server.serve(listener) => res.context("imapd server error")?,
-        _ = tokio::signal::ctrl_c() => {
+        _ = shutdown_signal() => {
             tracing::info!("imapd shutting down on signal");
         }
     }
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        match sigterm.as_mut() {
+            Some(term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            None => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 #[cfg(test)]

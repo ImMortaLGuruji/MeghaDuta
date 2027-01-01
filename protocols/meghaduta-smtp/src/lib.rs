@@ -10,12 +10,14 @@
 pub mod codec;
 pub mod command;
 pub mod error;
+pub mod lmtp;
 pub mod server;
 pub mod session;
 
 pub use codec::{CodecMode, SmtpCodec, SmtpFrame, MAX_SMTP_LINE_LEN};
 pub use command::{ParseCommandError, SmtpCommand};
 pub use error::SmtpError;
+pub use lmtp::{LmtpDeliverer, LmtpRecipientStatus, LmtpSession};
 pub use server::SmtpServer;
 pub use session::{
     IngressNotifier, NoopIngressNotifier, SmtpConfig, SmtpListenerMode, SmtpSession,
@@ -37,6 +39,22 @@ mod tests {
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::sync::Mutex;
+
+    /// Asserts the mandatory trace header is on top and returns what follows it.
+    fn after_received(raw: &[u8]) -> &[u8] {
+        assert!(raw.starts_with(b"Received: from "));
+        let mut rest = raw;
+        loop {
+            let end = rest
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(rest.len(), |i| i + 1);
+            rest = &rest[end..];
+            if !rest.starts_with(b"\t") {
+                return rest;
+            }
+        }
+    }
 
     #[derive(Default)]
     struct InMemoryMailRepo {
@@ -181,7 +199,7 @@ mod tests {
             .next()
             .ok_or_else(|| DomainError::NotFound("stored mail".to_string()))?;
         assert_eq!(
-            mail.message.as_slice(),
+            after_received(mail.message.as_slice()),
             b"Authentication-Results: mx1.meghaduta.test; none\r\nSubject: Test\r\n\r\n.leading dot\r\n"
         );
         Ok(())
@@ -251,7 +269,7 @@ From: alice@example.com\r\n\r\nUtf8 body\r\n.\r\n",
             .values()
             .next()
             .ok_or_else(|| DomainError::NotFound("stored mail".to_string()))?;
-        let raw = String::from_utf8_lossy(mail.message.as_slice());
+        let raw = String::from_utf8_lossy(after_received(mail.message.as_slice()));
         assert!(raw.starts_with("Authentication-Results: mx1.meghaduta.test; none\r\n"));
         assert!(!raw.contains("dkim=pass"));
         Ok(())
@@ -349,7 +367,7 @@ From: alice@sender.example\r\n\r\nHello\r\n.\r\n",
             .values()
             .next()
             .ok_or_else(|| DomainError::NotFound("stored mail".to_string()))?;
-        let raw = String::from_utf8_lossy(mail.message.as_slice());
+        let raw = String::from_utf8_lossy(after_received(mail.message.as_slice()));
         assert!(raw.starts_with(
             "Authentication-Results: mx1.meghaduta.test; spf=pass smtp.mailfrom=sender.example; dkim=pass header.d=sender.example; dmarc=pass header.from=sender.example; arc=pass\r\n"
         ));
@@ -504,6 +522,60 @@ From: alice@sender.example\r\n\r\nHello\r\n.\r\n",
             .starts_with("451 4.3.0"));
         assert!(repo.stored.lock().await.is_empty());
 
+        c_write.write_all(b"QUIT\r\n").await?;
+        let _ = server_task.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn smtp_rejects_unknown_local_recipient_with_550_5_1_1() -> Result<(), SmtpError> {
+        struct AliceOnlyAuth;
+        #[async_trait]
+        impl meghaduta_security::AuthVerifier for AliceOnlyAuth {
+            async fn verify(
+                &self,
+                _u: &str,
+                _p: &secrecy::SecretString,
+                _tls: bool,
+            ) -> Result<(), meghaduta_security::SecurityError> {
+                Ok(())
+            }
+            fn user_exists(&self, username: &str) -> bool {
+                username.eq_ignore_ascii_case("alice")
+            }
+        }
+
+        let repo = Arc::new(InMemoryMailRepo::default());
+        let mut session = SmtpSession::new(
+            test_config(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            false,
+            repo,
+            Some(Arc::new(AliceOnlyAuth)),
+            vec![],
+            Arc::new(NoopIngressNotifier),
+        );
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let server_task = tokio::spawn(async move { session.run(&mut server).await });
+        let (c_read, mut c_write) = tokio::io::split(&mut client);
+        let mut lines = BufReader::new(c_read).lines();
+        let _ = lines.next_line().await?;
+        c_write.write_all(b"HELO peer.example\r\n").await?;
+        let _ = lines.next_line().await?;
+        c_write
+            .write_all(b"MAIL FROM:<sender@external.example>\r\n")
+            .await?;
+        let _ = lines.next_line().await?;
+        c_write
+            .write_all(b"RCPT TO:<nobody-xyz@example.org>\r\n")
+            .await?;
+        let resp = lines.next_line().await?.unwrap_or_default();
+        assert!(resp.starts_with("550 5.1.1"), "got: {resp}");
+        c_write
+            .write_all(b"RCPT TO:<Alice@example.org>\r\n")
+            .await?;
+        let ok = lines.next_line().await?.unwrap_or_default();
+        assert!(ok.starts_with("250 2.1.5"), "got: {ok}");
         c_write.write_all(b"QUIT\r\n").await?;
         let _ = server_task.await;
         Ok(())
